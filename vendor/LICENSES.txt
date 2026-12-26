@@ -1,0 +1,6 @@
+Librerias empaquetadas localmente para funcionamiento autonomo en GitHub Pages:
+- pdfmake 0.2.18 (MIT License) - https://github.com/bpampuch/pdfmake
+- docx 9.5.1 (MIT License) - https://github.com/dolanmiu/docx
+- exceljs 4.4.0 (MIT License) - https://github.com/exceljs/exceljs
+- Fuentes DejaVu Sans / DejaVu Serif (Bitstream Vera / Arev / Public Domain)
+  https://dejavu-fonts.github.io/License.html

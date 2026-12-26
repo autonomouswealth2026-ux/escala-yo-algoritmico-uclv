@@ -1,6 +1,9 @@
-// Configuración del relay Cloudflare Workers (reemplaza Apps Script)
-const WORKER_URL = 'https://relay-panel.carlosmiguelvaldesrodriguez.workers.dev/ingesta';
-const WORKER_TOKEN = 'Yb3K9mQvX7nP2wL8sT4uR6vE0aC5dF1gH';
+// Integración opcional de envío por correo (desactivada por defecto para GitHub Pages).
+// Nunca exponga tokens ni credenciales en el frontend. Si desea enviar informes por correo,
+// configure un endpoint HTTPS propio en el backend de Muse Superior (por ejemplo,
+// window.MUSE_REPORT_ENDPOINT = 'https://su-backend.ejemplo/api/eya/report') con CORS
+// restringido a este origen y credenciales SMTP/OAuth gestionadas solo en el servidor.
+const REPORT_BACKEND_URL = (typeof window !== 'undefined' && window.MUSE_REPORT_ENDPOINT) ? String(window.MUSE_REPORT_ENDPOINT).trim() : '';
 
 /* EYA-28 · Panel del investigador · réplica completa del pipeline SPSS en JS vanilla */
 'use strict';
@@ -952,19 +955,80 @@ async function cargar() {
     await cargarItemSet();
     const file = document.getElementById('csv-file').files[0];
     let text;
-    if (file) {
-      text = await file.text();
-    } else {
+    const sourceName = file ? file.name : 'datos_remotos.csv';
+    const adapter = window.EYAAdapter;
+    const isSav = Boolean(file && /\.sav$/i.test(sourceName));
+
+    if (!file) {
       const url = document.getElementById('csv-url').value.trim();
       if (!url) throw new Error('Pegue la URL del CSV o seleccione un archivo.');
       const r = await fetch(url);
       if (!r.ok) throw new Error('No se pudo descargar el CSV (HTTP ' + r.status + '). Verifique que esté publicado.');
       text = await r.text();
+    } else if (!isSav) {
+      text = await file.text();
     }
-    const rows = parseCSV(text);
-    if (rows.length < 2) throw new Error('El CSV no contiene datos.');
-    DB = procesar(rows);
-    render(DB);
+
+    if (isSav) {
+      if (!window.EYASavParser || typeof window.EYASavParser.parseSavFile !== 'function') {
+        await new Promise((resolve, reject) => {
+          const existing = document.querySelector('script[data-sav-parser="1"]');
+          if (existing && window.EYASavParser) { resolve(); return; }
+          const s = document.createElement('script');
+          s.src = 'panel-sav.js?v=2';
+          s.async = true;
+          s.dataset.savParser = '1';
+          s.onload = () => resolve();
+          s.onerror = () => reject(new Error('No se pudo cargar el módulo parser .sav (panel-sav.js).'));
+          document.head.appendChild(s);
+        });
+      }
+      if (!window.EYASavParser || typeof window.EYASavParser.parseSavFile !== 'function') {
+        throw new Error('El parser de archivos .sav no está disponible.');
+      }
+      const arrayBuffer = await file.arrayBuffer();
+      const savMeta = window.EYASavParser.parseSavFileAsync ? await window.EYASavParser.parseSavFileAsync(arrayBuffer) : window.EYASavParser.parseSavFile(arrayBuffer);
+      const rawData = savMeta.inlineRows || [];
+      if (rawData.length < 2) {
+        throw new Error('El archivo .sav no contiene filas de datos válidas.');
+      }
+      if (adapter && adapter.isEya28Header(rawData[0])) {
+        const strRows = rawData.map(r => r.map(v => (v === null || v === undefined ? '' : String(v))));
+        DB = procesar(strRows);
+        window.DB = DB;
+        render(DB);
+      } else {
+        DB = adapter.buildUniversalDataset(rawData, savMeta, sourceName);
+        window.DB = DB;
+        adapter.renderUniversal(DB);
+      }
+    } else if (adapter && adapter.isSpsContent(sourceName, text)) {
+      const spsMeta = adapter.parseSps(text);
+      const rawData = spsMeta.inlineRows || [];
+      if (!rawData.length) {
+        throw new Error('El archivo .sps no contiene un bloque BEGIN DATA / END DATA con casos para analizar.');
+      }
+      const header = spsMeta.varOrder && spsMeta.varOrder.length
+        ? spsMeta.varOrder.slice(0, Math.max(spsMeta.varOrder.length, rawData[0].length))
+        : rawData[0].map((_, idx) => 'VAR_' + (idx + 1));
+      const rowsFromSps = [header].concat(rawData);
+      DB = adapter.buildUniversalDataset(rowsFromSps, spsMeta, sourceName);
+      window.DB = DB;
+      adapter.renderUniversal(DB);
+    } else {
+      const parsed = adapter ? adapter.parseDelimited(text) : { rows: parseCSV(text), delimiter: ',' };
+      const rows = parsed.rows;
+      if (rows.length < 2) throw new Error('El archivo no contiene suficientes filas de datos.');
+      if (!adapter || adapter.isEya28Header(rows[0])) {
+        DB = procesar(rows);
+        window.DB = DB;
+        render(DB);
+      } else {
+        DB = adapter.buildUniversalDataset(rows, null, sourceName);
+        window.DB = DB;
+        adapter.renderUniversal(DB);
+      }
+    }
     construirNavegador();
     renderHero(DB);
     mostrar('p-results');
@@ -991,6 +1055,7 @@ document.getElementById('btn-demo').addEventListener('click', async () => {
     const rows = parseCSV(text);
     text = null; // Liberar memoria del CSV crudo
     DB = procesar(rows);
+    window.DB = DB;
     render(DB);
     construirNavegador();
     renderHero(DB);
@@ -1043,24 +1108,26 @@ function buildTextReport() {
   });
   return txt.replace(/\n{3,}/g, '\n\n').trim();
 }
-document.getElementById('btn-copy').addEventListener('click', async () => {
-  const btn = document.getElementById('btn-copy');
-  const txt = buildTextReport();
-  try {
-    await navigator.clipboard.writeText(txt);
-    btn.textContent = '¡Copiado!';
-  } catch (e) {
-    // Fallback para navegadores sin clipboard API
-    const ta = document.createElement('textarea');
-    ta.value = txt;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); btn.textContent = '¡Copiado!'; }
-    catch (err) { btn.textContent = 'Error al copiar'; }
-    document.body.removeChild(ta);
-  }
-  setTimeout(() => { btn.textContent = 'Copiar informe'; }, 2500);
-});
+const _btnCopy = document.getElementById('btn-copy');
+if (_btnCopy) {
+  _btnCopy.addEventListener('click', async () => {
+    const txt = buildTextReport();
+    try {
+      await navigator.clipboard.writeText(txt);
+      _btnCopy.textContent = '¡Copiado!';
+    } catch (e) {
+      // Fallback para navegadores sin clipboard API
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); _btnCopy.textContent = '¡Copiado!'; }
+      catch (err) { _btnCopy.textContent = 'Error al copiar'; }
+      document.body.removeChild(ta);
+    }
+    setTimeout(() => { _btnCopy.textContent = 'Copiar informe'; }, 2500);
+  });
+}
 /* ---------- descargar PDF (vía impresión) ---------- */
 // btn-pdf eliminado del HTML; generarPDFProfesional conservada por compatibilidad
 /* ---------- descargar Word (.doc y .docx) — VERSIÓN CON TABLAS ---------- */
@@ -1486,89 +1553,61 @@ async function capturarSeccionesImagen() {
 
 async function solicitarInformePro() {
   if (!DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+  if (!REPORT_BACKEND_URL) {
+    mostrarAviso('warn', 'Envío por correo no configurado', 'Usa los botones locales para descargar PDF, Word (.docx), Excel (.xlsx), CSV limpio y sintaxis (.sps) directamente en el navegador. Para reactivar el envío por correo, configura window.MUSE_REPORT_ENDPOINT hacia tu backend sin exponer credenciales en el frontend.');
+    return;
+  }
   const email = await new Promise((resolve) => {
     const ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;';
     ov.innerHTML = '<div style="background:#fff;padding:24px;border-radius:12px;max-width:90vw;width:400px;">'
-      + '<h3 style="margin:0 0 12px">Informe profesional</h3>'
-      + '<p style="margin:0 0 12px;color:#666;font-size:14px">El asistente generará el informe completo (PDF, Word, SPSS y CSV) con calidad editorial y lo enviará por correo.</p>'
+      + '<h3 style="margin:0 0 12px">Enviar informe por correo</h3>'
+      + '<p style="margin:0 0 12px;color:#666;font-size:14px">Envía los resultados al endpoint HTTPS configurado de Muse Superior (sin credenciales expuestas en el navegador).</p>'
       + '<label style="font-size:13px;color:#666">Correo principal:</label>'
-      + '<input id="email1" type="email" value="carlosmiguelvaldesrodriguez@gmail.com" style="width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;margin:6px 0 12px;box-sizing:border-box;">'
+      + '<input id="email1" type="email" placeholder="investigador@ejemplo.com" style="width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;margin:6px 0 12px;box-sizing:border-box;">'
       + '<label style="font-size:13px;color:#666">Correo adicional (opcional):</label>'
       + '<input id="email2" type="email" placeholder="colega@ejemplo.com" style="width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;margin:6px 0 12px;box-sizing:border-box;">'
       + '<div style="display:flex;gap:8px;justify-content:flex-end;">'
       + '<button id="sc-cancel" style="padding:10px 16px;border:1px solid #ccc;border-radius:8px;background:#f5f5f5;cursor:pointer;">Cancelar</button>'
-      + '<button id="sc-ok" style="padding:10px 16px;border:none;border-radius:8px;background:#7C3AED;color:#fff;cursor:pointer;">Solicitar</button>'
+      + '<button id="sc-ok" style="padding:10px 16px;border:none;border-radius:8px;background:#B4702A;color:#fff;cursor:pointer;">Enviar</button>'
       + '</div></div>';
     document.body.appendChild(ov);
     ov.querySelector('#sc-cancel').onclick = () => { ov.remove(); resolve(null); };
     ov.querySelector('#sc-ok').onclick = () => {
       const e1 = ov.querySelector('#email1').value.trim();
       const e2 = ov.querySelector('#email2').value.trim();
-      ov.remove(); resolve({e1, e2});
+      ov.remove(); resolve({ e1, e2 });
     };
   });
   if (!email || !email.e1) return;
   const btn = document.getElementById('btn-pro');
   const orig = btn ? btn.textContent : '';
   try {
-    if (btn) { btn.disabled = true; btn.textContent = 'Preparando…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Recopilando datos…'; }
     await esperarAnalisis();
-    if (btn) btn.textContent = 'Recopilando datos…';
-    await new Promise(r => setTimeout(r, 30));
     const secs = await extraerInformeFiel();
-    const sps = generarSPS();
-    const sessionId = 'csv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 8);
-
-    // Enviar CSV por fragmentos (automático, sin intervención del usuario)
-    if (btn) btn.textContent = 'Enviando datos…';
-    try {
-      if (typeof obtenerCSVLimpio !== 'undefined') {
-        const csvData = obtenerCSVLimpio();
-        if (csvData && typeof csvData === 'string' && csvData.length > 0) {
-          const CHUNK = 80000; // 80KB por fragmento
-          const total = Math.ceil(csvData.length / CHUNK);
-          for (let i = 0; i < total; i++) {
-            const parte = csvData.substring(i * CHUNK, (i + 1) * CHUNK);
-            await fetch(WORKER_URL, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-ingesta-token': WORKER_TOKEN },
-              body: JSON.stringify({
-                action: 'csvChunk',
-                csv_session: sessionId,
-                csv_index: i,
-                csv_total: total,
-                csv_data: parte
-              })
-            });
-            if (btn) btn.textContent = `Enviando datos… ${i+1}/${total}`;
-          }
-        }
-      }
-    } catch (e) { console.warn('Error enviando CSV por partes:', e); }
-
+    const sps = (DB.isUniversal && window.EYAAdapter)
+      ? window.EYAAdapter.generarSPSUniversal(DB)
+      : generarSPS();
     const payload = {
       action: 'solicitudInforme',
       to: email.e1,
       cc: email.e2 || '',
-      meta: { n: (typeof DB !== 'undefined' && DB.length) ? DB.length : 0, fecha: new Date().toISOString() },
+      meta: { n: DB.nValidos || 0, total: DB.total || 0, isUniversal: Boolean(DB.isUniversal), fecha: new Date().toISOString() },
       secciones: secs,
       sps: sps,
-      csv_session: sessionId,
-      informe_fiel: true,
-      generador: 'v7'
+      informe_fiel: true
     };
-    if (btn) btn.textContent = 'Enviando solicitud…';
-    const resp = await fetch(WORKER_URL, {
+    const resp = await fetch(REPORT_BACKEND_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-ingesta-token': WORKER_TOKEN },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     const result = await resp.json().catch(() => ({}));
     if (resp.ok && result.ok) {
-      mostrarAviso('ok', 'Solicitud enviada', 'El informe profesional llegará a tu correo en unos minutos. (ID: ' + result.id + ')');
+      mostrarAviso('ok', 'Solicitud enviada', 'El informe fue aceptado por el backend configurado.');
     } else {
-      throw new Error('El servidor no aceptó la solicitud (HTTP ' + resp.status + ')');
+      throw new Error('El backend no aceptó la solicitud (HTTP ' + resp.status + ')');
     }
   } catch (e) {
     mostrarAviso('error', 'No se pudo enviar la solicitud', e.message);
@@ -1576,6 +1615,21 @@ async function solicitarInformePro() {
     if (btn) { btn.disabled = false; btn.textContent = orig; }
   }
 }
+
+// Enlace declarativo de botones de exportación local autónoma (lazy-load desde ./vendor/)
+(function bindLocalExports() {
+  const map = [
+    ['btn-export-pdf', () => window.EYAExports && window.EYAExports.exportPdf()],
+    ['btn-export-docx', () => window.EYAExports && window.EYAExports.exportDocx()],
+    ['btn-export-xlsx', () => window.EYAExports && window.EYAExports.exportXlsx()],
+    ['btn-export-csv', () => window.EYAExports && window.EYAExports.exportCleanCsv()],
+    ['btn-export-sps', () => window.EYAExports && window.EYAExports.exportSpsSyntax()]
+  ];
+  map.forEach(([id, fn]) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', fn);
+  });
+})();
 
 
 

@@ -8,8 +8,8 @@
 <meta http-equiv="Expires" content="0">
 <title>EYA-28 · Panel del investigador</title>
 <meta name="description" content="Instrumento de análisis psicométrico EYA-28: réplica del pipeline SPSS en el navegador.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%231A2332%22%2F%3E%3Ctext%20x%3D%2232%22%20y%3D%2244%22%20font-family%3D%22Georgia%2Cserif%22%20font-size%3D%2238%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%23B4702A%22%3E%CE%A8%3C%2Ftext%3E%3C%2Fsvg%3E">
 <link rel="stylesheet" href="styles.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 </head>
 <body>
 <main id="app">
@@ -49,9 +49,9 @@
         <div class="divider">o</div>
 
         <div class="field">
-          <label for="csv-file">Cargar un archivo CSV desde el dispositivo</label>
-          <input type="file" id="csv-file" accept=".csv">
-          <p class="hint">Columnas esperadas: EYA_01…EYA_28, EDAD, SEXO, CARRERA, ANO_ACADEMICO, USO_IA_FREQ.</p>
+          <label for="csv-file">Cargar un archivo CSV, sintaxis SPSS (.sps) o base SPSS (.sav) desde el dispositivo</label>
+          <input type="file" id="csv-file" accept=".csv,.sps,.txt,.sav">
+          <p class="hint">Modo EYA-28 automático si contiene EYA_01…EYA_28, EDAD, SEXO, CARRERA, ANO_ACADEMICO y USO_IA_FREQ. Para cualquier otro CSV, archivo .sps o base binaria SPSS (.sav) se activa el adaptador universal con etiquetas y valores perdidos.</p>
         </div>
 
         <div class="divider">o</div>
@@ -92,14 +92,18 @@
         </div>
         <div id="p-out" aria-live="polite"></div>
         <div class="card">
-          <div class="card-foot" style="border-top:none;background:transparent">
+          <div class="card-foot" style="border-top:none;background:transparent;flex-wrap:wrap;gap:.6rem;justify-content:space-between">
             <button class="btn ghost" id="btn-volver">← Volver</button>
-            <button class="btn copper" id="btn-pro" onclick="solicitarInformePro()">
-              <span aria-hidden="true">✉</span> Informe profesional
-            </button>
+            <div style="display:flex;flex-wrap:wrap;gap:.55rem;justify-content:flex-end">
+              <button class="btn primary" id="btn-export-pdf" type="button">Descargar PDF</button>
+              <button class="btn copper" id="btn-export-docx" type="button">Descargar Word (.docx)</button>
+              <button class="btn ghost" id="btn-export-xlsx" type="button">Descargar Excel (.xlsx)</button>
+              <button class="btn ghost" id="btn-export-csv" type="button">CSV limpio</button>
+              <button class="btn ghost" id="btn-export-sps" type="button">Sintaxis (.sps)</button>
+            </div>
           </div>
         </div>
-        <p class="muted" style="text-align:center;margin-top:.5rem">El informe profesional (PDF, Word, SPSS y CSV) se genera en el servidor y llega por correo.</p>
+        <p class="muted" style="text-align:center;margin-top:.5rem">Los archivos (PDF, Word .docx, Excel .xlsx, CSV limpio y sintaxis .sps) se generan localmente en el navegador con carga diferida, sin enviar datos a servidores externos.</p>
       </div>
     </div>
   </section>
@@ -118,5 +122,7 @@
 <script src="panel-multiv.js?v=3"></script>
 <script src="panel-data.js?v=3"></script>
 <script src="panel-charts.js?v=3"></script>
+<script src="panel-adapter.js?v=1"></script>
+<script src="panel-exports.js?v=2"></script>
 </body>
 </html>
