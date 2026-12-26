@@ -154,13 +154,14 @@
       let filled = 0;
       for (let s = 0; s < nSlots; s++) {
         const code = nextByte();
-        if (code === -1 || code === 255) {
+        if (code === -1 || code === 252) {
           eofReached = true;
           break;
         }
         const slotMeta = slots[s];
         const isNumericSlot = slotMeta && slotMeta.typeVal === 0;
-        if (code === 252) {
+        if (code === 255) {
+          // 255 = SYSMIS en especificación SPSS .sav
           caseSlots[s] = isNumericSlot ? null : new Uint8Array(8).fill(32);
         } else if (code === 253) {
           if (dPos + 8 > stream.length) { eofReached = true; break; }
@@ -372,12 +373,20 @@
             }
           });
         } else if (subtype === 16 && size === 8 && count >= 2) {
-          // Extended number of cases (64-bit)
+          // Extended number of cases: [0..8] = element_count (1), [8..16] = ncases (64-bit)
           const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-          const lo = dv.getUint32(le ? 0 : 4, le);
-          const hi = dv.getUint32(le ? 4 : 0, le);
-          const n64 = hi * 4294967296 + lo;
-          if (n64 > 0 && n64 < 50000000) ncasesExt = n64;
+          const readU64 = (off) => {
+            const lo = dv.getUint32(le ? off : off + 4, le);
+            const hi = dv.getUint32(le ? off + 4 : off, le);
+            return hi * 4294967296 + lo;
+          };
+          const elemCount = readU64(0);
+          const n64 = readU64(8);
+          if (elemCount >= 1 && n64 > 0 && n64 < 50000000) {
+            ncasesExt = n64;
+          } else if (ncasesHeader > 0 && n64 === 0) {
+            ncasesExt = ncasesHeader;
+          }
         } else if (subtype === 20) {
           const enc = decodeBytes(payload, 'ascii').trim();
           if (enc) {
@@ -410,10 +419,35 @@
       encoding = hasInvalidUtf8 ? 'windows-1252' : 'utf-8';
     }
 
-    // Construir mapa 1-based slot -> variable
+    // Construir mapa de variables lógicas fusionando segmentos VLS (registro 7 subtipo 14)
+    const logicalVars = [];
+    for (let vi = 0; vi < vars.length; vi++) {
+      const v = vars[vi];
+      const vlsLen = vlsMap[v.shortName] || (longNamesMap[v.shortName] && vlsMap[longNamesMap[v.shortName]]) || 0;
+      if (v.typeVal > 0 && vlsLen > 255) {
+        const nSegs = Math.ceil(vlsLen / 252);
+        const segments = [{ firstSlot1Based: v.firstSlot1Based, slotCount: v.slotCount, typeVal: v.typeVal }];
+        let totalSlots = v.slotCount;
+        for (let k = 1; k < nSegs && (vi + k) < vars.length; k++) {
+          const segV = vars[vi + k];
+          if (segV.typeVal <= 0) break;
+          segments.push({ firstSlot1Based: segV.firstSlot1Based, slotCount: segV.slotCount, typeVal: segV.typeVal });
+          totalSlots += segV.slotCount;
+        }
+        logicalVars.push(Object.assign({}, v, { vlsLen, segments, slotCount: totalSlots }));
+        vi += segments.length - 1;
+      } else {
+        logicalVars.push(Object.assign({}, v, {
+          vlsLen: 0,
+          segments: [{ firstSlot1Based: v.firstSlot1Based, slotCount: v.slotCount, typeVal: v.typeVal }]
+        }));
+      }
+    }
+
+    // Construir mapa 1-based slot -> variable lógica
     const slotToVar = {};
     const usedNames = new Set();
-    vars.forEach(v => {
+    logicalVars.forEach(v => {
       let nm = longNamesMap[v.shortName] || v.shortName;
       if (usedNames.has(nm)) {
         let k = 2;
@@ -426,14 +460,14 @@
     });
 
     // Metadatos finales decodificados
-    const varOrder = vars.map(v => v.longName);
+    const varOrder = logicalVars.map(v => v.longName);
     const varTypes = {};
     const varLabels = {};
     const valueLabels = {};
     const missingValues = {};
 
-    vars.forEach(v => {
-      const effectiveLen = vlsMap[v.shortName] || vlsMap[v.longName] || v.typeVal;
+    logicalVars.forEach(v => {
+      const effectiveLen = v.vlsLen || vlsMap[v.shortName] || vlsMap[v.longName] || v.typeVal;
       varTypes[v.longName] = v.typeVal === 0 ? 'numeric' : `A${effectiveLen}`;
       if (v.varLabelBytes) {
         const lbl = decodeBytes(v.varLabelBytes, encoding);
@@ -471,11 +505,9 @@
       });
     });
 
-    // Verificar tamaño de caso en ranuras de 8 bytes
     const nSlots = slots.length || nominalCaseSize;
     if (nSlots <= 0) throw new Error('No se encontraron variables en el diccionario del archivo .sav.');
 
-    // Helper para identificar System Missing en float64
     const isSysmisNum = val => (
       !Number.isFinite(val) ||
       val === sysmisVal ||
@@ -484,6 +516,73 @@
     );
 
     const targetCases = ncasesExt > 0 ? ncasesExt : (ncasesHeader > 0 ? ncasesHeader : 2000000);
+
+    const buildSavResult = (slotCases) => {
+      const rows = slotCases.map(caseSlots => {
+        const row = new Array(logicalVars.length);
+        for (let vi = 0; vi < logicalVars.length; vi++) {
+          const v = logicalVars[vi];
+          const sStart = v.firstSlot1Based - 1;
+          if (v.typeVal === 0) {
+            const val = caseSlots[sStart];
+            row[vi] = val == null ? '' : val;
+          } else if (v.segments && v.segments.length > 1) {
+            // Cada segmento no final de VLS almacena 255 bytes útiles en sus 32 ranuras (el byte 256 es relleno)
+            const parts = [];
+            let totalLen = 0;
+            for (let si = 0; si < v.segments.length; si++) {
+              const seg = v.segments[si];
+              const segBytes = new Uint8Array(seg.slotCount * 8);
+              const segStart = seg.firstSlot1Based - 1;
+              for (let k = 0; k < seg.slotCount; k++) {
+                const chunk = caseSlots[segStart + k];
+                if (chunk instanceof Uint8Array) segBytes.set(chunk, k * 8);
+                else segBytes.fill(32, k * 8, (k + 1) * 8);
+              }
+              const usefulLen = si < v.segments.length - 1
+                ? Math.min(255, segBytes.length)
+                : Math.min(seg.typeVal, segBytes.length);
+              const slice = segBytes.subarray(0, usefulLen);
+              parts.push(slice);
+              totalLen += slice.length;
+            }
+            const combined = new Uint8Array(totalLen);
+            let off = 0;
+            for (const p of parts) { combined.set(p, off); off += p.length; }
+            const trimmed = v.vlsLen > 0 && v.vlsLen < combined.length ? combined.subarray(0, v.vlsLen) : combined;
+            row[vi] = decodeRawSlotBytes(trimmed, encoding);
+          } else {
+            const totalBytes = v.slotCount * 8;
+            const buf = new Uint8Array(totalBytes);
+            for (let k = 0; k < v.slotCount; k++) {
+              const chunk = caseSlots[sStart + k];
+              if (chunk instanceof Uint8Array) buf.set(chunk, k * 8);
+              else buf.fill(32, k * 8, (k + 1) * 8);
+            }
+            const strLen = v.typeVal;
+            const trimmed = strLen > 0 && strLen < buf.length ? buf.subarray(0, strLen) : buf;
+            row[vi] = decodeRawSlotBytes(trimmed, encoding);
+          }
+        }
+        return row;
+      });
+      const inlineRows = [varOrder.slice()].concat(rows);
+      return {
+        sourceType: 'sav',
+        fileLabel: decodeBytes(fileLabelBytes, encoding),
+        encoding,
+        varOrder,
+        varTypes,
+        varLabels,
+        valueLabels,
+        missingValues,
+        recodes: [],
+        computes: [],
+        scales: {},
+        inlineRows
+      };
+    };
+
     let rawSlotCases = [];
     let dPos = dataStart;
 
@@ -510,108 +609,23 @@
       return {
         _needsZlibAsync: true,
         data, view, dataStart, le, nSlots, slots, targetCases, bias, isSysmisNum,
-        vars, encoding, fileLabelBytes, varOrder, varTypes, varLabels, valueLabels, missingValues,
-        vlsMap, compression
+        buildSavResult
       };
     } else {
       throw new Error(`Modo de compresión .sav desconocido (${compression}).`);
     }
 
-    const buildSavResult = (slotCases) => {
-    // Reconstruir filas uniendo ranuras contiguas para cada variable (incluyendo cadenas largas y VLS)
-    const rows = slotCases.map(caseSlots => {
-      const row = new Array(vars.length);
-      for (let vi = 0; vi < vars.length; vi++) {
-        const v = vars[vi];
-        const sStart = v.firstSlot1Based - 1;
-        if (v.typeVal === 0) {
-          const val = caseSlots[sStart];
-          row[vi] = val == null ? '' : val;
-        } else {
-          // Concatenar todas las ranuras de 8 bytes de esta variable de texto antes de decodificar UTF-8
-          const totalBytes = v.slotCount * 8;
-          const buf = new Uint8Array(totalBytes);
-          for (let k = 0; k < v.slotCount; k++) {
-            const chunk = caseSlots[sStart + k];
-            if (chunk instanceof Uint8Array) {
-              buf.set(chunk, k * 8);
-            } else {
-              buf.fill(32, k * 8, (k + 1) * 8);
-            }
-          }
-          const strLen = vlsMap[v.shortName] || vlsMap[v.longName] || v.typeVal;
-          const trimmed = strLen > 0 && strLen < buf.length ? buf.subarray(0, strLen) : buf;
-          row[vi] = decodeRawSlotBytes(trimmed, encoding);
-        }
-      }
-      return row;
-    });
-
-    const inlineRows = [varOrder.slice()].concat(rows);
-    return {
-      sourceType: 'sav',
-      fileLabel: decodeBytes(fileLabelBytes, encoding),
-      encoding,
-      varOrder,
-      varTypes,
-      varLabels,
-      valueLabels,
-      missingValues,
-      recodes: [],
-      computes: [],
-      scales: {},
-      inlineRows
-    };
-    };
     return buildSavResult(rawSlotCases);
   }
 
   async function parseSavFileAsync(arrayBuffer) {
     const res = parseSavFile(arrayBuffer);
     if (!res || !res._needsZlibAsync) return res;
-    const {
-      data, view, dataStart, le, nSlots, slots, targetCases, bias, isSysmisNum,
-      vars, encoding, fileLabelBytes, varOrder, varTypes, varLabels, valueLabels, missingValues,
-      vlsMap
-    } = res;
+    const { data, view, dataStart, le, nSlots, slots, targetCases, bias, isSysmisNum, buildSavResult } = res;
     const { stream, zBias } = await decompressZsavStream(data, view, dataStart, le);
     const effectiveBias = Number.isFinite(zBias) && zBias > 0 ? zBias : (bias || 100);
     const slotCases = decodeBytecodeCases(stream, nSlots, slots, targetCases, effectiveBias, le, isSysmisNum);
-    const rows = slotCases.map(caseSlots => {
-      const row = new Array(vars.length);
-      for (let vi = 0; vi < vars.length; vi++) {
-        const v = vars[vi];
-        const s0 = v.firstSlot1Based - 1;
-        if (v.typeVal === 0) {
-          row[vi] = caseSlots[s0];
-        } else {
-          const buf = new Uint8Array(v.slotCount * 8);
-          for (let k = 0; k < v.slotCount; k++) {
-            const chunk = caseSlots[s0 + k];
-            if (chunk instanceof Uint8Array) buf.set(chunk, k * 8);
-          }
-          const strLen = vlsMap[v.shortName] || vlsMap[v.longName] || v.typeVal;
-          const trimmed = strLen > 0 && strLen < buf.length ? buf.subarray(0, strLen) : buf;
-          row[vi] = decodeRawSlotBytes(trimmed, encoding);
-        }
-      }
-      return row;
-    });
-    const inlineRows = [varOrder.slice()].concat(rows);
-    return {
-      sourceType: 'sav',
-      fileLabel: decodeBytes(fileLabelBytes, encoding),
-      encoding,
-      varOrder,
-      varTypes,
-      varLabels,
-      valueLabels,
-      missingValues,
-      recodes: [],
-      computes: [],
-      scales: {},
-      inlineRows
-    };
+    return buildSavResult(slotCases);
   }
 
   global.EYASavParser = {
