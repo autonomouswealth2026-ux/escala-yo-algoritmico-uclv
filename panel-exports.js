@@ -609,8 +609,8 @@
           pdfMake.createPdf(docDef).getBlob(b => resolve(b));
         } catch (e) { reject(e); }
       });
-      triggerBlobDownload(blob, fname);
       if (!blob || blob.size < 100) throw new Error('Blob PDF inválido o vacío.');
+    triggerBlobDownload(blob, fname);
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'PDF generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -647,10 +647,11 @@
         new Paragraph({
           alignment: AlignmentType.LEFT,
           shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.ink) },
-          spacing: { before: 0, after: 80 },
+      border: { top: { style: BorderStyle.SINGLE, size: 36, space: 8, color: hexNoHash(PALETTE.ink) }, bottom: { style: BorderStyle.SINGLE, size: 36, space: 8, color: hexNoHash(PALETTE.ink) }, left: { style: BorderStyle.SINGLE, size: 48, space: 10, color: hexNoHash(PALETTE.ink) }, right: { style: BorderStyle.SINGLE, size: 48, space: 10, color: hexNoHash(PALETTE.ink) } },
+      spacing: { before: 0, after: 140, line: 280 },
           indent: { left: 160, right: 160 },
           children: [
-            new TextRun({ text: model.subtitle.toUpperCase(), font: fontName, size: 15, bold: true, color: 'E3B983', break: 1 }),
+            new TextRun({ text: model.subtitle.toUpperCase(), font: fontName, size: 15, bold: true, color: 'E3B983' }),
             new TextRun({ text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: serifName, size: 32, bold: true, color: 'FFFFFF', break: 1 }),
             new TextRun({ text: `${model.title} · Generado el ${model.generatedAt}`, font: fontName, size: 16, color: 'DCE3EC', break: 1 })
           ]
@@ -659,8 +660,9 @@
 
       if (model.hero.length) {
         children.push(new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          layout: TableLayoutType.FIXED,
+          width: { size: 9900, type: WidthType.DXA },
+      columnWidths: model.hero.map(() => Math.floor(9900 / model.hero.length)),
+      layout: TableLayoutType.FIXED,
           borders: {
             top: borderThin, bottom: borderCopper, left: borderThin, right: borderThin,
             insideHorizontal: borderThin, insideVertical: borderThin
@@ -668,7 +670,8 @@
           rows: [new TableRow({
             cantSplit: true,
             children: model.hero.map(h => new TableCell({
-              shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.paper) },
+              width: { size: Math.floor(9900 / model.hero.length), type: WidthType.DXA },
+          shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.paper) },
               margins: { top: 110, bottom: 110, left: 100, right: 100 },
               children: [
                 new Paragraph({
@@ -707,6 +710,7 @@
             }));
           } else if (blk.type === 'p' || blk.type === 'note') {
             children.push(new Paragraph({
+          keepNext: Boolean(nextBlk && (nextBlk.type === 'h4' || nextBlk.type === 'table')),
               spacing: { before: 30, after: 65, line: 260 },
               children: [new TextRun({
                 text: blk.text,
