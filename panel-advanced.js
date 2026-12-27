@@ -23,7 +23,7 @@ function matVec(A, v) { return A.map(r => r.reduce((s, x, j) => s + x * v[j], 0)
 function identity(n) { return Array.from({length: n}, (_, i) => Array.from({length: n}, (_, j) => i === j ? 1 : 0)); }
 
 /* Descomposición en autovalores por método de Jacobi (matriz simétrica) */
-function jacobiEigen(A, maxIter = 100) {
+function jacobiEigen(A, maxIter = 2500) {
   const n = A.length;
   let V = identity(n);
   let a = A.map(r => r.slice());
@@ -407,7 +407,15 @@ function splitHalf(data) {
   const s2 = data.map(r => h2.reduce((s, j) => s + r[j], 0));
   const rhh = pearson(s1, s2);
   if (isNaN(rhh)) return NaN;
-  return 2 * rhh / (1 + rhh); // Spearman-Brown
+  const n1 = h1.length, n2 = h2.length;
+  if (n1 !== n2) {
+    const r2 = rhh * rhh;
+    const c = (1 - r2) * n1 * n2 / (p * p);
+    if (c > 0) {
+      return (-r2 + Math.sqrt(r2 * r2 + 4 * r2 * c)) / (2 * c);
+    }
+  }
+  return 2 * rhh / (1 + rhh); // Spearman-Brown igual longitud
 }
 function omegaMcDonald(loadings) {
   // ω = (Σλ)² / [(Σλ)² + Σ(1-λ²)]
@@ -488,6 +496,18 @@ function kruskalWallis(groups) {
   let H = 0;
   for (let g = 0; g < groups.length; g++) H += R[g] * R[g] / n[g];
   H = 12 / (N * (N + 1)) * H - 3 * (N + 1);
+  // Factor de corrección por empates C = 1 - Σ(t^3 - t) / (N^3 - N)
+  let tieSum = 0;
+  let ti = 0;
+  while (ti < N) {
+    let tj = ti;
+    while (tj < N && combined[tj].v === combined[ti].v) tj++;
+    const tlen = tj - ti;
+    if (tlen > 1) tieSum += (tlen * tlen * tlen - tlen);
+    ti = tj;
+  }
+  const C = 1 - tieSum / (N * N * N - N);
+  if (C > 0 && C < 1) H = H / C;
   const df = groups.length - 1;
   return { H, df, p: chi2P(H, df) };
 }
@@ -524,12 +544,18 @@ function kurtosis(a) {
   return (n * (n + 1) * m4 / ((n - 1) * (n - 2) * (n - 3))) - 3 * (n - 1) * (n - 1) / ((n - 2) * (n - 3));
 }
 // Levene (basado en mediana - Brown-Forsythe)
-function levene(groups) {
-  const medians = groups.map(g => {
-    const s = [...g].sort((a, b) => a - b);
-    return s[Math.floor(s.length / 2)];
-  });
-  const devs = groups.map((g, gi) => g.map(v => Math.abs(v - medians[gi])));
+function levene(groups, useMedian = false) {
+  if (useMedian) {
+    const medians = groups.map(g => {
+      const s = [...g].sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 !== 0 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    });
+    const devs = groups.map((g, gi) => g.map(v => Math.abs(v - medians[gi])));
+    return anovaOneWay(devs);
+  }
+  const means = groups.map(mean);
+  const devs = groups.map((g, gi) => g.map(v => Math.abs(v - means[gi])));
   return anovaOneWay(devs);
 }
 
@@ -724,4 +750,16 @@ function renderAvanzado(validos) {
   h += '<p class="muted">Criterio: |asimetría| &lt; 1 y |curtosis| &lt; 1 sugiere normalidad aproximada.</p></div>';
 
   return h;
+}
+
+
+/* Error estándar de Asimetría y Curtosis (SPSS) */
+function seSkewness(n) {
+  if (n < 3) return NaN;
+  return Math.sqrt((6 * n * (n - 1)) / ((n - 2) * (n + 1) * (n + 3)));
+}
+function seKurtosis(n) {
+  if (n < 4) return NaN;
+  const seS = seSkewness(n);
+  return 2 * seS * Math.sqrt((n * n - 1) / ((n - 3) * (n + 5)));
 }

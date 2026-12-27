@@ -189,14 +189,15 @@ function tukeyHSD(groups, labels) {
   const pairs = [];
   for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) {
     const diff = means[i] - means[j];
-    const se = Math.sqrt(msw / 2 * (1 / ns[i] + 1 / ns[j]));
-    const q = se > 0 ? Math.abs(diff) / se : 0;
+    const seDiff = Math.sqrt(msw * (1 / ns[i] + 1 / ns[j]));
+    const seQ = Math.sqrt(msw / 2 * (1 / ns[i] + 1 / ns[j]));
+    const q = seQ > 0 ? Math.abs(diff) / seQ : 0;
     const p = 1 - ptukey(q, k, dfw);
-    const me = qcrit * se;
+    const me = qcrit * seQ;
     pairs.push({
       g1: labs[i], g2: labs[j],
       mean1: means[i], mean2: means[j], n1: ns[i], n2: ns[j],
-      diff, se, q, p,
+      diff, se: seDiff, q, p,
       ciLow: diff - me, ciHigh: diff + me,
       sig: p < 0.05
     });
@@ -358,7 +359,7 @@ function renderCrosstab(ct, rowVarName, colVarName) {
   const chead = [''].concat(ct.cols.flatMap(c => [escHtml(String(c)), '% fila', '% col.']));
   chead.push('Total');
   const crows = ct.rows.map((rv, i) => {
-    const row = [escHtml(String(rv)) + ' × ' + escHtml(cn)];
+    const row = [escHtml(String(rv))];
     ct.cols.forEach((_, j) => {
       row.push(ct.obs[i][j],
         f2(ct.obs[i][j] / ct.rowT[i] * 100) + '%',

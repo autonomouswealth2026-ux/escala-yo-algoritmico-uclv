@@ -127,7 +127,7 @@
     setTimeout(() => {
       if (a.parentNode) document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 3000);
+    }, 12000);
   }
 
   function extractHeroStats() {
@@ -594,7 +594,7 @@
   }
 
   async function exportPdf() {
-    if (!global.DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+    if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const btn = document.getElementById('btn-export-pdf');
     const orig = btn ? btn.textContent : '';
     try {
@@ -610,6 +610,7 @@
         } catch (e) { reject(e); }
       });
       triggerBlobDownload(blob, fname);
+      if (!blob || blob.size < 100) throw new Error('Blob PDF inválido o vacío.');
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'PDF generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -622,7 +623,7 @@
 
   /* ---------------- 2. EXPORTACIÓN WORD (.docx con cantSplit, tableHeader, keepNext) ---------------- */
   async function exportDocx() {
-    if (!global.DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+    if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const btn = document.getElementById('btn-export-docx');
     const orig = btn ? btn.textContent : '';
     try {
@@ -649,9 +650,9 @@
           spacing: { before: 0, after: 80 },
           indent: { left: 160, right: 160 },
           children: [
-            new TextRun({ text: model.subtitle.toUpperCase() + '\n', font: fontName, size: 15, bold: true, color: 'E3B983' }),
-            new TextRun({ text: model.isUniversal ? 'Informe estadístico y psicométrico\n' : 'Informe de resultados · EYA-28\n', font: serifName, size: 36, bold: true, color: 'FFFFFF' }),
-            new TextRun({ text: `${model.title} · Generado el ${model.generatedAt}`, font: fontName, size: 17, color: 'DCE3EC' })
+            new TextRun({ text: model.subtitle.toUpperCase(), font: fontName, size: 15, bold: true, color: 'E3B983', break: 1 }),
+            new TextRun({ text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: serifName, size: 32, bold: true, color: 'FFFFFF', break: 1 }),
+            new TextRun({ text: `${model.title} · Generado el ${model.generatedAt}`, font: fontName, size: 16, color: 'DCE3EC', break: 1 })
           ]
         })
       ];
@@ -725,7 +726,11 @@
               rawWeights.push(Math.min(c === 0 ? 34 : 24, Math.max(7, ml)));
             }
             const wSum = rawWeights.reduce((a, b) => a + b, 0);
-            const colWidths = rawWeights.map(w => Math.max(540, Math.round((w / wSum) * totalTwips)));
+            let colWidths = rawWeights.map(w => Math.max(540, Math.round((w / wSum) * totalTwips)));
+            if (t.maxCols >= 5 && rawWeights.length === 5) {
+              // Si es el diccionario (Variable, Etiqueta, Rol, ...)
+              if (colWidths[2] < 1400) colWidths[2] = 1400;
+            }
             const compact = t.maxCols >= 8;
             const szHalf = compact ? 14 : (t.maxCols >= 6 ? 15 : 16);
 
@@ -837,6 +842,7 @@
       const blob = await Packer.toBlob(doc);
       const fname = safeFilename(model.isUniversal ? (global.DB.sourceName || 'informe_universal') : 'informe_eya28', 'docx');
       triggerBlobDownload(blob, fname);
+      if (!blob || blob.size < 100) throw new Error('Blob Word inválido o vacío.');
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'Word generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -910,7 +916,7 @@
   }
 
   async function exportXlsx() {
-    if (!global.DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+    if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const btn = document.getElementById('btn-export-xlsx');
     const orig = btn ? btn.textContent : '';
     try {
@@ -1091,6 +1097,7 @@
       const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       const fname = safeFilename(model.isUniversal ? (global.DB.sourceName || 'informe_universal') : 'informe_eya28', 'xlsx');
       triggerBlobDownload(blob, fname);
+      if (!blob || blob.size < 100) throw new Error('Blob Excel inválido o vacío.');
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'Excel generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -1102,7 +1109,7 @@
   }
 
   function exportCleanCsv() {
-    if (!global.DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+    if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const csv = (global.DB.isUniversal && global.EYAAdapter)
       ? global.EYAAdapter.obtenerCSVLimpioUniversal(global.DB)
       : (typeof obtenerCSVLimpio === 'function' ? obtenerCSVLimpio() : '');
@@ -1111,7 +1118,7 @@
   }
 
   function exportSpsSyntax() {
-    if (!global.DB) { mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
+    if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const sps = (global.DB.isUniversal && global.EYAAdapter)
       ? global.EYAAdapter.generarSPSUniversal(global.DB)
       : (typeof generarSPS === 'function' ? generarSPS() : '');

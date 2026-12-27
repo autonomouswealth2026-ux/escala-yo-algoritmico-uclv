@@ -771,7 +771,7 @@
         });
       } else {
         const isConsentOrStamp = /^(CONSENTIMIENTO|MARCATEMPORAL|MARCA_TEMPORAL|TIMESTAMP|OBSERVACIONES|COMENTARIOS)/i.test(v);
-        if (!isConsentOrStamp && uniq.length >= 2 && uniq.length <= 12) {
+        if (!isConsentOrStamp && uniq.length >= 2 && uniq.length <= 50) {
           catVars.push({ name: v, label: meta.varLabels[v] || v, uniqueCount: uniq.length, isNumeric: false });
         }
       }
@@ -946,7 +946,8 @@
   }
 
   function getVarLabel(db, varName) {
-    return (db.meta && db.meta.varLabels && db.meta.varLabels[varName]) || varName;
+    let lbl = (db.meta && db.meta.varLabels && db.meta.varLabels[varName]) || varName;
+    return String(lbl).replace(/[\r\n]+/g, ' ').replace(/\s+Por favor,?\s+inserta.*$/i, '').replace(/\s+/g, ' ').trim();
   }
 
   function formatP(p) {
@@ -967,7 +968,7 @@
     h += `<p class="muted">Variables detectadas: ${db.headers.length} · Ítems psicométricos/numéricos: ${scaleItems.length} · Subescalas: ${scaleKeys.length} · Variables de agrupación: ${groupVars.length}${meta.recodes.length ? ' · Recodificaciones aplicadas: ' + meta.recodes.length : ''}${meta.computes.length ? ' · Fórmulas COMPUTE aplicadas: ' + meta.computes.length : ''}.</p>`;
     h += `</div>`;
 
-    const dictRows = db.headers.slice(0, 40).map(v => {
+    const dictRows = db.headers.map(v => {
       const lbl = getVarLabel(db, v);
       const role = scaleItems.includes(v) ? 'Ítem'
         : scaleKeys.includes(v) ? 'Subescala'
@@ -1003,8 +1004,16 @@
     }
 
     // 2. Descriptivos por subescala y total
-    const targetMetrics = [...scaleKeys];
+    let targetMetrics = [...scaleKeys];
     if (!targetMetrics.includes(totalKey)) targetMetrics.push(totalKey);
+    targetMetrics = [...new Set(targetMetrics)];
+    if (targetMetrics.length >= 2) {
+      const firstScaleItems = (scales[targetMetrics[0]] || []).join(',');
+      const totalItems = scaleItems.join(',');
+      if (firstScaleItems && firstScaleItems === totalItems) {
+        targetMetrics = [totalKey];
+      }
+    }
     const descRows = targetMetrics.map(mk => {
       const vals = validos.map(c => c[mk]).filter(x => typeof x === 'number' && Number.isFinite(x));
       if (!vals.length) return [esc(mk), 0, '—', '—', '—', '—', '—'];
@@ -1053,6 +1062,26 @@
         safeTabla(['Subescala', 'α'], relRows) +
         `<p class="muted">Referencia: α ≥ .70 aceptable, α ≥ .80 bueno.</p></div>`;
     }
+    // Detección de ítems inversos (correlación ítem-total corregida < 0)
+    const negItemsAll = [];
+    scaleKeys.forEach(sk => {
+      const items = (scales[sk] || []).filter(it => db.headers.includes(it));
+      if (items.length < 2) return;
+      const mat = validos.map(c => items.map(it => c[it])).filter(r => r.every(x => typeof x === 'number' && Number.isFinite(x)));
+      if (mat.length < 5 || typeof itemTotal !== 'function') return;
+      const idx = items.map((_, i) => i);
+      const itCorr = itemTotal(mat, idx);
+      items.forEach((it, i) => {
+        if (itCorr[i] < 0) negItemsAll.push({ item: it, label: getVarLabel(db, it), scale: sk, r: itCorr[i] });
+      });
+    });
+    if (negItemsAll.length) {
+      h += `<div class="sec"><div class="demo-note" style="border-left:4px solid var(--warn, #935705);padding:0.75rem 1rem;margin-bottom:1rem;background:var(--warn-bg, #FFF7E6)">` +
+        `<strong>Advertencia metodológica — Posibles ítems inversos detectados:</strong> ` +
+        `Los siguientes ítems presentan correlación ítem-total corregida negativa (` +
+        negItemsAll.map(ni => `<code>${esc(ni.item)}</code> [r = ${f2(ni.r)}]`).join(', ') +
+        `). Verifique la clave de corrección antes de interpretar α y ω.</div></div>`;
+    }
     if (extHtmlParts.length) {
       h += `<div class="sec"><h3>Fiabilidad extendida (ítem-total y ω de McDonald)</h3>` + extHtmlParts.join('') + `</div>`;
     }
@@ -1065,9 +1094,9 @@
           const R = corrMatrix(matItems);
           const k = kmo(R);
           const b = bartlett(R, matItems.length);
-          const { values } = jacobiEigen(R);
+          const { values } = jacobiEigen(R, 3000);
           const p = scaleItems.length;
-          const nFact = Math.max(1, Math.min(4, values.filter(v => v > 1).length || Math.min(scaleKeys.length || 1, 2), p - 1));
+          const nFact = Math.max(1, Math.min(p - 1, values.filter(v => v >= 1.0 - 1e-5).length || 1));
           const kmoCls = k.global >= 0.6 ? 'ok' : 'bad';
           h += `<div class="sec"><h3>Análisis Factorial Exploratorio (PCA + Varimax)</h3><div class="card-body">`;
           h += `<p><strong>KMO:</strong> <span class="badge ${kmoCls}">${Number.isFinite(k.global) ? f2(k.global) : 'n/d'}</span> <span class="muted">(≥.80 meritorio, ≥.60 mediocre, &lt;.50 inaceptable)</span></p>`;
@@ -1154,7 +1183,7 @@
           h += safeTabla(['Variable', 'ANOVA', 'Kruskal-Wallis'], rows);
           const levRows = targetMetrics.map(mk => {
             const gs = uniq.map(u => validos.filter(c => c[gv.name] === u && Number.isFinite(c[mk])).map(c => c[mk]));
-            if (gs.some(g => g.length < 3)) return [esc(mk), 'n/d'];
+            if (gs.some(g => g.length < 2)) return [esc(mk), 'n/d'];
             const lv = levene(gs);
             return [esc(mk), `F=${f2(lv.F)}, p=${formatP(lv.p)}${lv.p < 0.05 ? ' <strong>(heterocedasticidad)</strong>' : ' (homocedasticidad)'}`];
           });

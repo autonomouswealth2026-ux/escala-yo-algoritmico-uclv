@@ -32,7 +32,7 @@ function svgHistogram(values, title, bins) {
   const counts = new Array(bins).fill(0);
   v.forEach(x => { counts[Math.min(bins - 1, Math.floor((x - mn) / w))]++; });
   const cmax = Math.max(...counts);
-  const W = 480, H = 300, ml = 46, mb = 44, mt = 34, mr = 12;
+  const W = 480, H = 300, ml = 46, mb = 44, mt = 40, mr = 28;
   const pw = W - ml - mr, ph = H - mt - mb;
   let s = svgText(W / 2, 20, title, { b: 1, fs: 13 });
   // Ejes
@@ -65,7 +65,7 @@ function svgHistogram(values, title, bins) {
   const md_pos = ml + pw * (medV - mn) / ((mx - mn) || 1);
   s += `<line x1="${mx_pos}" y1="${mt}" x2="${mx_pos}" y2="${mt + ph}" stroke="#B4702A" stroke-width="1.8"><title>Media: ${meanV.toFixed(2)}</title></line>`;
   s += `<line x1="${md_pos}" y1="${mt}" x2="${md_pos}" y2="${mt + ph}" stroke="#1A2332" stroke-width="1.4" stroke-dasharray="5,3"><title>Mediana: ${medV.toFixed(2)}</title></line>`;
-  s += svgText(mx_pos, mt - 6, 'Media', { fs: 9, fill: '#B4702A', b: 1 });
+  s += svgText(mx_pos, mt - 10, 'Media', { fs: 9, fill: '#B4702A', b: 1 });
   return svgBase(W, H, s);
 }
 
@@ -152,7 +152,7 @@ function svgBoxplot(groups, title) {
     return { lab: g[0], q1, med, q3, lo, hi, out, n: v.length };
   }).filter(Boolean);
   if (!stats.length) return '<p class="muted">Sin datos</p>';
-  const all = stats.flatMap(s => [s.lo, s.hi]);
+  const all = stats.flatMap(s => [s.lo, s.hi, ...s.out]);
   const mn = Math.min(...all), mx = Math.max(...all);
   const W = 480, H = 300, ml = 52, mb = 44, mt = 34, mr = 14;
   const pw = W - ml - mr, ph = H - mt - mb;
@@ -173,7 +173,7 @@ function svgBoxplot(groups, title) {
     s += `<line x1="${cx - cw / 2}" y1="${Y(st.med)}" x2="${cx + cw / 2}" y2="${Y(st.med)}" stroke="#DC2626" stroke-width="2"/>`;
     // Atípicos
     st.out.slice(0, 30).forEach(o => { s += `<circle cx="${cx}" cy="${Y(o).toFixed(1)}" r="2.6" fill="#DC2626" opacity="0.7"/>`; });
-    s += svgText(cx, mt + ph + 18, String(st.lab).slice(0, 14), { fs: 10 });
+    s += svgTextMultiline(cx, mt + ph + 18, String(st.lab), { fs: 9 });
   });
   return svgBase(W, H, s);
 }

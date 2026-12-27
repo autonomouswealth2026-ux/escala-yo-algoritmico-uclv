@@ -975,7 +975,7 @@ async function cargar() {
           const existing = document.querySelector('script[data-sav-parser="1"]');
           if (existing && window.EYASavParser) { resolve(); return; }
           const s = document.createElement('script');
-          s.src = 'panel-sav.js?v=3';
+          s.src = 'panel-sav.js?v=5';
           s.async = true;
           s.dataset.savParser = '1';
           s.onload = () => resolve();
