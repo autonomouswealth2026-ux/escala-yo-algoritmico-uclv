@@ -97,7 +97,7 @@ function escHtml(s) {
 function spssTable(title, headers, rows, footnotes) {
   let h = '<div class="spss-pivot">';
   if (title) h += '<div class="spss-title">' + escHtml(title) + '</div>';
-  h += '<table class="spss-table"><thead><tr>';
+  h += '<div class="table-scroll"><table class="spss-table"><thead><tr>';
   headers.forEach((x, xi) => {
     h += xi === 0 ? '<th class="rowlab">' + x + '</th>' : '<th>' + x + '</th>';
   });
@@ -109,7 +109,7 @@ function spssTable(title, headers, rows, footnotes) {
     });
     h += '</tr>';
   });
-  h += '</tbody></table>';
+  h += '</tbody></table></div>';
   if (footnotes && footnotes.length) {
     h += '<div class="spss-notes">' + footnotes.map((f, i) =>
       '<div><sup>' + String.fromCharCode(97 + i) + '</sup> ' + escHtml(f) + '</div>').join('') + '</div>';
@@ -233,9 +233,9 @@ function procesar(rows) {
 
 /* ---------- render de resultados ---------- */
 function tabla(headers, rows) {
-  return '<table class="res"><thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') +
+  return '<div class="table-scroll"><table class="res"><thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') +
     '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${c}</td>`).join('') + '</tr>').join('') +
-    '</tbody></table>';
+    '</tbody></table></div>';
 }
 
 function render(db) {
@@ -975,7 +975,7 @@ async function cargar() {
           const existing = document.querySelector('script[data-sav-parser="1"]');
           if (existing && window.EYASavParser) { resolve(); return; }
           const s = document.createElement('script');
-          s.src = 'panel-sav.js?v=5';
+          s.src = 'panel-sav.js?v=6';
           s.async = true;
           s.dataset.savParser = '1';
           s.onload = () => resolve();
@@ -1866,7 +1866,7 @@ async function capturarHTMLPanel() {
     try {
       const ctl = new AbortController();
       const to = setTimeout(() => ctl.abort(), 3000);
-      const r = await fetch('styles.css', { signal: ctl.signal });
+      const r = await fetch('styles.css?v=2', { signal: ctl.signal });
       clearTimeout(to);
       if (r.ok) cssText = await r.text();
     } catch (e) { /* sin CSS externo, continuar sin él */ }

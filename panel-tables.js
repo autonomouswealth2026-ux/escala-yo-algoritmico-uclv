@@ -318,7 +318,7 @@ function freqTable(values) {
 function spssTable(title, headers, rows, footnotes) {
   let h = '<div class="spss-pivot">';
   if (title) h += '<div class="spss-title">' + escHtml(title) + '</div>';
-  h += '<table class="spss-table"><thead><tr>';
+  h += '<div class="table-scroll"><table class="spss-table"><thead><tr>';
   headers.forEach((x, xi) => {
     h += xi === 0 ? '<th class="rowlab">' + x + '</th>' : '<th>' + x + '</th>';
   });
@@ -330,7 +330,7 @@ function spssTable(title, headers, rows, footnotes) {
     });
     h += '</tr>';
   });
-  h += '</tbody></table>';
+  h += '</tbody></table></div>';
   if (footnotes && footnotes.length) {
     h += '<div class="spss-notes">' + footnotes.map((f, i) =>
       '<div><sup>' + String.fromCharCode(97 + i) + '</sup> ' + escHtml(f) + '</div>').join('') + '</div>';
@@ -344,35 +344,54 @@ function spssTable(title, headers, rows, footnotes) {
 
 function renderCrosstab(ct, rowVarName, colVarName) {
   if (ct.error) return '<div class="sec"><p class="err">' + escHtml(ct.error) + '</p></div>';
-  const rn = rowVarName || 'Filas', cn = colVarName || 'Columnas';
+  let viewCt = ct;
+  let rn = rowVarName || 'Filas', cn = colVarName || 'Columnas';
+  let transposed = false;
+  if (ct.cols.length > ct.rows.length) {
+    viewCt = Object.assign({}, ct, {
+      rows: ct.cols,
+      cols: ct.rows,
+      r: ct.c,
+      c: ct.r,
+      rowT: ct.colT,
+      colT: ct.rowT,
+      obs: ct.cols.map((_, j) => ct.rows.map((__, i) => ct.obs[i][j])),
+      exp: ct.exp ? ct.cols.map((_, j) => ct.rows.map((__, i) => ct.exp[i][j])) : ct.exp
+    });
+    const tmpName = rn; rn = cn; cn = tmpName;
+    transposed = true;
+  }
   let h = '<div class="sec"><h3>Tablas de contingencia (réplica SPSS: Analyze → Descriptive Statistics → Crosstabs)</h3>';
 
   // Resumen del procesamiento de los casos
   h += spssTable('Resumen del procesamiento de los casos',
     ['', 'Válidos N', 'Válidos %', 'Perdidos N', 'Perdidos %', 'Total N', 'Total %'],
-    [[rn + ' * ' + cn, ct.N, f2(ct.N / (ct.N + ct.nExcluded) * 100) + '%',
-      ct.nExcluded, f2(ct.nExcluded / (ct.N + ct.nExcluded) * 100) + '%',
-      ct.N + ct.nExcluded, '100.0%']],
+    [[rn + ' * ' + cn, viewCt.N, f2(viewCt.N / (viewCt.N + viewCt.nExcluded) * 100) + '%',
+      viewCt.nExcluded, f2(viewCt.nExcluded / (viewCt.N + viewCt.nExcluded) * 100) + '%',
+      viewCt.N + viewCt.nExcluded, '100.0%']],
     []);
 
   // Tabla de contingencia (recuentos + % fila + % columna)
-  const chead = [''].concat(ct.cols.flatMap(c => [escHtml(String(c)), '% fila', '% col.']));
+  const chead = [''].concat(viewCt.cols.flatMap(c => [escHtml(String(c)), '% fila', '% col.']));
   chead.push('Total');
-  const crows = ct.rows.map((rv, i) => {
+  const crows = viewCt.rows.map((rv, i) => {
     const row = [escHtml(String(rv))];
-    ct.cols.forEach((_, j) => {
-      row.push(ct.obs[i][j],
-        f2(ct.obs[i][j] / ct.rowT[i] * 100) + '%',
-        f2(ct.obs[i][j] / ct.colT[j] * 100) + '%');
+    viewCt.cols.forEach((_, j) => {
+      row.push(viewCt.obs[i][j],
+        f2(viewCt.obs[i][j] / viewCt.rowT[i] * 100) + '%',
+        f2(viewCt.obs[i][j] / viewCt.colT[j] * 100) + '%');
     });
-    row.push('<strong>' + ct.rowT[i] + '</strong>');
+    row.push('<strong>' + viewCt.rowT[i] + '</strong>');
     return row;
   });
   const totRow = ['<strong>Total</strong>'];
-  ct.cols.forEach((_, j) => { totRow.push('<strong>' + ct.colT[j] + '</strong>', '', ''); });
-  totRow.push('<strong>' + ct.N + '</strong>');
+  viewCt.cols.forEach((_, j) => { totRow.push('<strong>' + viewCt.colT[j] + '</strong>', '', ''); });
+  totRow.push('<strong>' + viewCt.N + '</strong>');
   crows.push(totRow);
-  h += spssTable(rn + ' * ' + cn + ' — tabulación cruzada', chead, crows, []);
+  const ctNotes = transposed
+    ? ['Filas y columnas transpuestas automáticamente para mejorar la lectura (' + viewCt.r + ' filas × ' + viewCt.c + ' columnas). Los estadísticos χ², G², V de Cramér y p son invariantes.']
+    : [];
+  h += spssTable(rn + ' * ' + cn + ' — tabulación cruzada', chead, crows, ctNotes);
 
   // Pruebas de chi-cuadrado
   const notes = [];

@@ -143,11 +143,15 @@ body{
   display:flex;gap:.7rem;align-items:flex-start;
   background:var(--warn-bg);border:1px solid #F0D9A8;border-radius:10px;
   padding:.8rem 1rem;font-size:.88rem;color:#5C3D05;margin-top:.7rem;
+  min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;
 }
+.sec .demo-note{display:block}
+.demo-note>*,.inline-alert,.inline-alert>*,.sec code,.sec pre{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .demo-note strong{color:var(--warn)}
 
 /* ---------- Navegador de secciones (resultados) ---------- */
-.results-layout{display:grid;grid-template-columns:230px 1fr;gap:1.5rem;align-items:start}
+.results-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:1.5rem;align-items:start}
+.results-layout>*{min-width:0;max-width:100%}
 @media(max-width:860px){.results-layout{grid-template-columns:1fr}}
 .sec-nav{
   position:sticky;top:1rem;background:var(--card);border:1px solid var(--line);
@@ -179,8 +183,12 @@ body{
 .sec{
   background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);
   padding:1.4rem 1.5rem;margin-bottom:1.25rem;box-shadow:var(--shadow);
-  scroll-margin-top:1rem;
+  scroll-margin-top:1rem;min-width:0;max-width:100%;
 }
+#p-out,.spss-pivot,.card,.card-body,.card-head,.card-foot,.sec-nav,.sample-hero,.stat-card,.lab-brand,.lab-titles{min-width:0;max-width:100%}
+.sec h1,.sec h2,.sec h3,.sec h4,.sec p,.sec li,.spss-title,.spss-notes,.muted{overflow-wrap:anywhere;word-break:break-word}
+.results-foot{border-top:none;background:transparent;flex-wrap:wrap;gap:.65rem;justify-content:space-between;align-items:center}
+.export-actions{display:flex;flex-wrap:wrap;gap:.55rem;justify-content:flex-end;min-width:0;max-width:100%}
 .sec>h3{
   font-family:var(--serif);font-size:1.18rem;color:var(--ink);margin-bottom:.7rem;
   padding-bottom:.6rem;border-bottom:2px solid var(--copper-wash);
@@ -203,8 +211,8 @@ body{
 .sec tbody td{padding:.5rem .65rem;border:1px solid var(--line);text-align:center;font-variant-numeric:tabular-nums}
 /* rayado cebra eliminado: confundía al usuario */
 .sec tbody tr:hover{background:var(--copper-wash)}
-.table-scroll{overflow-x:auto;margin:.8rem 0;border-radius:8px}
-.table-scroll table{margin:0}
+.table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;width:100%;min-width:0;margin:.8rem 0;border-radius:8px}
+.table-scroll table{margin:0;width:100%}
 
 /* Badges */
 .badge{display:inline-block;padding:.22rem .6rem;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
@@ -280,15 +288,32 @@ textarea.code{
 }
 
 /* Responsive */
+@media(max-width:768px){
+  .sample-hero{grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+  .stat-card{padding:.85rem .65rem}
+  .stat-card .num{font-size:1.45rem}
+  .stat-card .lbl{font-size:.72rem;letter-spacing:.05em}
+  .sec-nav ol{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:.35rem}
+  .sec-nav li,.sec-nav a{min-width:0;max-width:100%;overflow-wrap:anywhere}
+}
 @media(max-width:640px){
   #app{padding:0 .75rem 3rem}
   .lab-header{padding:1.4rem 0 1rem}
   .lab-titles h1{font-size:1.25rem}
-  .card-body{padding:1.1rem}
-  .sec{padding:1.1rem}
+  .lab-meta{text-align:left}
+  .card-body{padding:1rem}
+  .card-foot{padding:.9rem 1rem;justify-content:stretch}
+  .card-foot .btn{flex:1 1 auto;justify-content:center;min-width:0;max-width:100%;padding:.65rem .85rem;font-size:.88rem;white-space:normal;text-align:center}
+  .results-foot{flex-direction:column;align-items:stretch}
+  .results-foot>#btn-volver{width:100%}
+  .export-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;width:100%}
+  .export-actions .btn{width:100%;min-height:44px;padding:.6rem .55rem;font-size:.84rem;line-height:1.2;flex:none}
+  .export-actions .btn:first-child{grid-column:1 / -1}
+  .sec{padding:1rem}
   .sec table{font-size:.82rem}
-  .card-foot{justify-content:stretch}
-  .card-foot .btn{flex:1;justify-content:center}
+  .sec .spss-table{font-size:.8rem}
+  .table-scroll table th,.table-scroll table td{padding:.42rem .5rem}
+  .badge{white-space:normal}
 }
 
 /* Movimiento reducido */
@@ -319,4 +344,6 @@ textarea.code{
   .step{display:block !important}
   .sec{box-shadow:none;break-inside:avoid;margin-bottom:1rem}
   .sec table{font-size:.78rem}
+  .table-scroll{overflow:visible}
+  .table-scroll table{width:100%}
 }

@@ -1173,21 +1173,41 @@
           h += safeTabla(['Variable', 't-test (paramétrico)', 'Mann-Whitney', 'n'], rows);
         } else if (uniq.length >= 3) {
           h += `<h4>Por ${esc(gv.label)} (ANOVA + Kruskal-Wallis)</h4>`;
+          let anovaHasNd = false;
+          let anovaSmallGroups = [];
           const rows = targetMetrics.map(mk => {
             const gs = uniq.map(u => validos.filter(c => c[gv.name] === u && Number.isFinite(c[mk])).map(c => c[mk]));
-            if (gs.some(g => g.length < 2)) return [esc(mk), 'n/d', 'n/d'];
+            const small = uniq.filter((u, idx) => gs[idx].length < 2).map((u, _, __) => `${getValLabel(db, gv.name, u)} (n=${validos.filter(c => c[gv.name] === u && Number.isFinite(c[mk])).length})`);
+            if (gs.some(g => g.length < 2)) {
+              anovaHasNd = true;
+              if (!anovaSmallGroups.length) anovaSmallGroups = small;
+              return [esc(mk), 'n/d', 'n/d'];
+            }
             const an = anovaOneWay(gs);
             const kw = kruskalWallis(gs);
             return [esc(mk), `F=${f2(an.F)}, p=${formatP(an.p)}, η²=${f2(an.eta2)}`, `H=${f2(kw.H)}, p=${formatP(kw.p)}`];
           });
           h += safeTabla(['Variable', 'ANOVA', 'Kruskal-Wallis'], rows);
+          if (anovaHasNd) {
+            h += `<p class="muted">Nota: Se muestra «n/d» cuando al menos un grupo tiene n &lt; 2 casos válidos (${anovaSmallGroups.length} ${anovaSmallGroups.length === 1 ? 'grupo afectado' : 'grupos afectados'}: ${esc(anovaSmallGroups.slice(0, 6).join(', '))}${anovaSmallGroups.length > 6 ? ', …' : ''}), lo que impide estimar la varianza intragrupo en ANOVA/Kruskal-Wallis.</p>`;
+          }
+          let levHasNd = false;
+          let levSmallGroups = [];
           const levRows = targetMetrics.map(mk => {
             const gs = uniq.map(u => validos.filter(c => c[gv.name] === u && Number.isFinite(c[mk])).map(c => c[mk]));
-            if (gs.some(g => g.length < 2)) return [esc(mk), 'n/d'];
+            const small = uniq.filter((u, idx) => gs[idx].length < 2).map(u => `${getValLabel(db, gv.name, u)} (n=${validos.filter(c => c[gv.name] === u && Number.isFinite(c[mk])).length})`);
+            if (gs.some(g => g.length < 2)) {
+              levHasNd = true;
+              if (!levSmallGroups.length) levSmallGroups = small;
+              return [esc(mk), 'n/d'];
+            }
             const lv = levene(gs);
             return [esc(mk), `F=${f2(lv.F)}, p=${formatP(lv.p)}${lv.p < 0.05 ? ' <strong>(heterocedasticidad)</strong>' : ' (homocedasticidad)'}`];
           });
           h += `<h4>Homogeneidad de varianzas (Levene · ${esc(gv.label)})</h4>` + safeTabla(['Variable', 'Levene'], levRows);
+          if (levHasNd) {
+            h += `<p class="muted">Nota: La prueba de Levene muestra «n/d» porque al menos un grupo tiene n &lt; 2 casos válidos (${levSmallGroups.length} ${levSmallGroups.length === 1 ? 'grupo afectado' : 'grupos afectados'}), por lo que tampoco se ejecutan comparaciones post-hoc (Tukey/Games-Howell).</p>`;
+          }
           if (typeof tukeyHSD === 'function' && typeof renderTukey === 'function') {
             const gsTotal = uniq.map(u => validos.filter(c => c[gv.name] === u && Number.isFinite(c[totalKey])).map(c => c[totalKey]));
             if (gsTotal.every(g => g.length >= 2)) {

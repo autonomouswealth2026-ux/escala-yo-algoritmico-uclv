@@ -9,8 +9,7 @@
 <title>EYA-28 · Panel del investigador</title>
 <meta name="description" content="Instrumento de análisis psicométrico EYA-28: réplica del pipeline SPSS en el navegador.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%231A2332%22%2F%3E%3Ctext%20x%3D%2232%22%20y%3D%2244%22%20font-family%3D%22Georgia%2Cserif%22%20font-size%3D%2238%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%23B4702A%22%3E%CE%A8%3C%2Ftext%3E%3C%2Fsvg%3E">
-<link rel="stylesheet" href="styles.css">
-<style id="mobile-overflow-fix">@media (max-width:768px){html,body{max-width:100%;overflow-x:hidden}*,*::before,*::after{box-sizing:border-box}main,.container,.wrap,.panel,.card,.sec,#results,.results,.stat-grid,#sample-hero{min-width:0!important;max-width:100%!important;width:100%!important}h1,h2,h3,h4,p,li,.sub,.meta{max-width:100%!important;overflow-wrap:anywhere;word-break:break-word}.sec{overflow-x:hidden}table{display:block!important;width:100%!important;max-width:100%!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch}#sample-hero,.stat-grid,.kpi-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}}</style>
+<link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
 <main id="app">
@@ -93,9 +92,9 @@
         </div>
         <div id="p-out" aria-live="polite"></div>
         <div class="card">
-          <div class="card-foot" style="border-top:none;background:transparent;flex-wrap:wrap;gap:.6rem;justify-content:space-between">
-            <button class="btn ghost" id="btn-volver">← Volver</button>
-            <div style="display:flex;flex-wrap:wrap;gap:.55rem;justify-content:flex-end">
+          <div class="card-foot results-foot">
+            <button class="btn ghost" id="btn-volver" type="button">← Volver</button>
+            <div class="export-actions">
               <button class="btn primary" id="btn-export-pdf" type="button">Descargar PDF</button>
               <button class="btn copper" id="btn-export-docx" type="button">Descargar Word (.docx)</button>
               <button class="btn ghost" id="btn-export-xlsx" type="button">Descargar Excel (.xlsx)</button>
@@ -116,14 +115,14 @@
   </footer>
 </main>
 
-<script src="panel.js?v=65"></script>
-<script src="panel-advanced.js?v=5"></script>
+<script src="panel.js?v=68"></script>
+<script src="panel-advanced.js?v=6"></script>
 <script src="panel-sem.js?v=3"></script>
-<script src="panel-tables.js?v=6"></script>
+<script src="panel-tables.js?v=8"></script>
 <script src="panel-multiv.js?v=3"></script>
 <script src="panel-data.js?v=3"></script>
-<script src="panel-charts.js?v=5"></script>
-<script src="panel-adapter.js?v=5"></script>
-<script src="panel-exports.js?v=6"></script>
+<script src="panel-charts.js?v=6"></script>
+<script src="panel-adapter.js?v=7"></script>
+<script src="panel-exports.js?v=7"></script>
 </body>
 </html>
