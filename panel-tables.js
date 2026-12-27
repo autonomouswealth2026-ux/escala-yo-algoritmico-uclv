@@ -349,7 +349,7 @@ function renderCrosstab(ct, rowVarName, colVarName) {
 
   // Resumen del procesamiento de los casos
   h += spssTable('Resumen del procesamiento de los casos',
-    ['', 'N', 'Porcentaje', 'N', 'Porcentaje', 'N', 'Porcentaje'],
+    ['', 'Válidos N', 'Válidos %', 'Perdidos N', 'Perdidos %', 'Total N', 'Total %'],
     [[rn + ' * ' + cn, ct.N, f2(ct.N / (ct.N + ct.nExcluded) * 100) + '%',
       ct.nExcluded, f2(ct.nExcluded / (ct.N + ct.nExcluded) * 100) + '%',
       ct.N + ct.nExcluded, '100.0%']],
