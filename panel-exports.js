@@ -5,9 +5,10 @@
  * Estándar editorial coherente con styles.css:
  * - Paleta: tinta #1A2332, cobre #B4702A, papel cálido #FAF7F1, línea #E5DCCB
  * - Tipografía Unicode completa (DejaVu Sans/Serif en PDF; Segoe UI / DejaVu Sans en DOCX/XLSX)
- * - PDF (pdfmake 0.2.18): headerRows: 1, dontBreakRows: true, keepWithNext en títulos, pie con página X de Y
- * - DOCX (docx 9.5.1): cantSplit, tableHeader, keepNext antes de tablas, bordes uniformes, gráficos PNG 2x
+ * - PDF (pdfmake 0.2.18): headerRows: 1, dontBreakRows: true, keepWithNext en títulos, pie con página X de Y, landscape en tablas anchas
+ * - DOCX (docx 9.5.1): cantSplit, tableHeader, keepNext antes de tablas, bordes uniformes, gráficos PNG 2x, landscape en tablas anchas
  * - XLSX (ExcelJS 4.4.0): anchos/altos ajustados sin ###, encabezados fijos (ySplit), printArea y fitToPage
+ * - Android WebView / Chrome móvil: validación previa de blob.size y firma mágica, revokeObjectURL a 60 s y enlace directo visible 60 s
  */
 'use strict';
 
@@ -27,6 +28,14 @@
     ok: '#1A7A4C',
     bad: '#B3261E'
   };
+
+  const BLOB_REVOKE_MS = 60000;
+  const A4_PORTRAIT_TWIPS = { width: 11906, height: 16838 };
+  const A4_MARGIN_TWIPS = { top: 960, right: 900, bottom: 960, left: 900, header: 450, footer: 450 };
+  const A4_PORTRAIT_CONTENT_DXA = A4_PORTRAIT_TWIPS.width - A4_MARGIN_TWIPS.left - A4_MARGIN_TWIPS.right; // 10106
+  const A4_LANDSCAPE_CONTENT_DXA = A4_PORTRAIT_TWIPS.height - A4_MARGIN_TWIPS.left - A4_MARGIN_TWIPS.right; // 15038
+  const A4_PORTRAIT_CONTENT_PT = 595.28 - 80; // 515.28
+  const A4_LANDSCAPE_CONTENT_PT = 841.89 - 80; // 761.89
 
   const hexNoHash = h => String(h || '').replace(/^#/, '').toUpperCase();
   const _scriptPromises = {};
@@ -97,6 +106,113 @@
     return global.ExcelJS;
   }
 
+  /* ---------------- Validación binaria y descarga segura Android ---------------- */
+  async function readBlobHeadBytes(blob, count) {
+    if (!blob || typeof blob.slice !== 'function') return new Uint8Array(0);
+    const slice = blob.slice(0, count);
+    if (typeof slice.arrayBuffer === 'function') {
+      const ab = await slice.arrayBuffer();
+      return new Uint8Array(ab);
+    }
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(new Uint8Array(fr.result || new ArrayBuffer(0)));
+      fr.onerror = () => reject(new Error('No se pudo leer la cabecera del archivo generado.'));
+      fr.readAsArrayBuffer(slice);
+    });
+  }
+
+  async function validateBlobMagic(blob, expected, label) {
+    if (!blob || !(blob.size > 0)) {
+      throw new Error(`El archivo ${label} está vacío (0 bytes).`);
+    }
+    if (expected === 'pdf') {
+      const head = await readBlobHeadBytes(blob, 5);
+      const sig = [0x25, 0x50, 0x44, 0x46, 0x2D]; // %PDF-
+      const ok = head.length >= 5 && sig.every((b, i) => head[i] === b);
+      if (!ok) throw new Error('El blob PDF no contiene la firma mágica %PDF-.');
+      return '%PDF-';
+    }
+    if (expected === 'zip') {
+      const head = await readBlobHeadBytes(blob, 4);
+      const sig = [0x50, 0x4B, 0x03, 0x04]; // PK\x03\x04
+      const ok = head.length >= 4 && sig.every((b, i) => head[i] === b);
+      if (!ok) throw new Error(`El blob ${label} no contiene la firma mágica PK\\x03\\x04.`);
+      return 'PK\\x03\\x04';
+    }
+    return '';
+  }
+
+  let _fallbackHideTimer = null;
+
+  function showDirectDownloadLink(url, filename) {
+    const existing = document.getElementById('eya-direct-download');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    if (_fallbackHideTimer) { clearTimeout(_fallbackHideTimer); _fallbackHideTimer = null; }
+
+    const wrap = document.createElement('div');
+    wrap.id = 'eya-direct-download';
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-live', 'polite');
+    wrap.style.cssText = [
+      'margin:0.75rem auto 0',
+      'padding:0.65rem 0.9rem',
+      'border:1px solid #B4702A',
+      'border-radius:10px',
+      'background:#FAF7F1',
+      'color:#1A2332',
+      'font-size:0.88rem',
+      'line-height:1.35',
+      'text-align:center',
+      'max-width:min(100%, 560px)',
+      'box-shadow:0 4px 14px rgba(26,35,50,0.08)',
+      'overflow-wrap:anywhere'
+    ].join(';');
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.className = 'eya-direct-download-link';
+    link.textContent = `Descarga lista: tocar aquí si no inició (${filename})`;
+    link.style.cssText = 'color:#8F5620;font-weight:700;text-decoration:underline;display:inline-block;';
+
+    wrap.appendChild(link);
+
+    const exportActions = document.querySelector('.export-actions');
+    const hostCard = exportActions ? exportActions.closest('.card') : null;
+    if (hostCard && hostCard.parentNode) {
+      hostCard.parentNode.insertBefore(wrap, hostCard.nextSibling);
+    } else {
+      document.body.appendChild(wrap);
+    }
+
+    _fallbackHideTimer = setTimeout(() => {
+      if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+      _fallbackHideTimer = null;
+    }, BLOB_REVOKE_MS);
+    return link;
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    if (!blob || !(blob.size > 0)) {
+      throw new Error('No se puede descargar un archivo vacío.');
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    showDirectDownloadLink(url, filename);
+    setTimeout(() => {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, BLOB_REVOKE_MS);
+    return url;
+  }
+
   /* ---------------- Extracción estructurada del informe visible ---------------- */
   function cleanText(s) {
     return String(s == null ? '' : s)
@@ -115,19 +231,6 @@
     const d = new Date();
     const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
     return `${clean}_${stamp}.${ext}`;
-  }
-
-  function triggerBlobDownload(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      if (a.parentNode) document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, 12000);
   }
 
   function extractHeroStats() {
@@ -159,12 +262,10 @@
       }
     });
     if (!rows.length || !maxCols) return null;
-    // Normalizar rectángulo
     const norm = rows.map(r => {
       while (r.length < maxCols) r.push({ text: '', isHeader: r[0].isHeader, isRowLabel: false });
       return r;
     });
-    // Detectar alineación numérica por columna
     const isNumericCol = new Array(maxCols).fill(false);
     for (let c = 1; c < maxCols; c++) {
       let numCount = 0, total = 0;
@@ -184,6 +285,110 @@
     };
   }
 
+  function isWideTableBlock(table, titleText, sectionTitle) {
+    if (!table) return false;
+    const ctx = `${titleText || ''} ${sectionTitle || ''}`.toLowerCase();
+    const isCrosstab = /(tabulaci[oó]n cruzada|crosstab|contingencia)/.test(ctx);
+    const isVarimax = /(varimax|cargas rotadas|matriz de cargas)/.test(ctx);
+    if (table.maxCols >= 9) return true;
+    if ((isCrosstab || isVarimax) && table.maxCols >= 8) return true;
+    return false;
+  }
+
+  function longestWordLen(str) {
+    const parts = String(str || '').split(/[\s/·\-()]+/).filter(Boolean);
+    let m = 0;
+    for (const p of parts) {
+      if (p.length > m) m = p.length;
+    }
+    return m;
+  }
+
+  /* Calcula pesos y anchos mínimos en pt/DXA garantizando que ningún encabezado se rompa letra por letra */
+  function computeReadableColWidths(table, totalUnits, unitType) {
+    const n = table.maxCols;
+    const isDxa = unitType === 'dxa';
+    const isCompact = n >= 8;
+    // Ancho aproximado por carácter a 6.5–7.5 pt (PDF) o 14–16 half-pt (DOCX) + padding horizontal
+    const charUnit = isDxa ? (isCompact ? 95 : 108) : (isCompact ? 4.3 : 5.0);
+    const padUnit = isDxa ? (isCompact ? 150 : 210) : (isCompact ? 7 : 10);
+    const hardFloor = isDxa ? (isCompact ? 620 : 720) : (isCompact ? 29 : 34);
+
+    const mins = new Array(n).fill(hardFloor);
+    const prefs = new Array(n).fill(hardFloor);
+
+    for (let c = 0; c < n; c++) {
+      let maxHeaderWord = 0;
+      let maxHeaderLen = 0;
+      let maxBodyLen = 0;
+      let maxBodyWord = 0;
+      for (let r = 0; r < table.rows.length; r++) {
+        const txt = String(table.rows[r][c].text || '');
+        if (r < table.headerCount) {
+          maxHeaderLen = Math.max(maxHeaderLen, txt.length);
+          maxHeaderWord = Math.max(maxHeaderWord, longestWordLen(txt));
+        } else {
+          maxBodyLen = Math.max(maxBodyLen, txt.length);
+          maxBodyWord = Math.max(maxBodyWord, longestWordLen(txt));
+        }
+      }
+      const isShortNumeric = c > 0 && table.isNumericCol[c] && maxBodyLen <= 8 && maxHeaderLen <= 8;
+      // Mínimo para evitar que las palabras del encabezado (y números) se apilen verticalmente letra por letra
+      const hdrWordNeed = Math.min(maxHeaderWord, 14) * charUnit + padUnit;
+      const bodyWordNeed = c === 0 ? Math.min(maxBodyWord, 18) * charUnit + padUnit : Math.min(maxBodyWord, 10) * charUnit + padUnit;
+      const minNeed = isShortNumeric
+        ? Math.max(hardFloor, Math.min(Math.max(maxHeaderLen, maxBodyLen, 4) * charUnit + padUnit, isDxa ? 900 : 45))
+        : Math.max(hardFloor, hdrWordNeed, c === 0 ? Math.min(bodyWordNeed, isDxa ? 2400 : 120) : hardFloor);
+
+      mins[c] = Math.round(minNeed);
+
+      // Preferencia balanceada para texto largo (no acapara todo en col 0)
+      const capChars = c === 0 ? (isCompact ? 34 : 36) : (isShortNumeric ? 7 : 22);
+      const prefChars = Math.max(
+        c === 0 ? 12 : 5,
+        Math.min(capChars, Math.max(maxHeaderLen, maxBodyLen))
+      );
+      prefs[c] = Math.max(mins[c], Math.round(prefChars * charUnit + padUnit));
+    }
+
+    // Si los mínimos suman menos que el total, repartir el sobrante según (pref - min)
+    const minSum = mins.reduce((a, b) => a + b, 0);
+    let widths;
+    if (minSum <= totalUnits) {
+      const surplus = totalUnits - minSum;
+      const extraWeights = prefs.map((pf, i) => Math.max(1, pf - mins[i]));
+      const extraSum = extraWeights.reduce((a, b) => a + b, 0);
+      widths = mins.map((mn, i) => mn + (surplus * extraWeights[i]) / extraSum);
+    } else {
+      // Escalar proporcionalmente manteniendo una reserva razonable para encabezados
+      widths = mins.map(mn => (mn / minSum) * totalUnits);
+    }
+
+    // Redondear y cuadrar exacto con totalUnits
+    const rounded = widths.map(w => Math.floor(w));
+    let diff = Math.round(totalUnits) - rounded.reduce((a, b) => a + b, 0);
+    let idx = 0;
+    while (diff !== 0 && rounded.length > 0) {
+      const step = diff > 0 ? 1 : -1;
+      const pos = idx % rounded.length;
+      if (step > 0 || rounded[pos] > 20) {
+        rounded[pos] += step;
+        diff -= step;
+      }
+      idx++;
+      if (idx > rounded.length * 100) break;
+    }
+    return rounded;
+  }
+
+  function isPosthocIntro(text) {
+    return /^Variable dependiente:/i.test(String(text || '').trim());
+  }
+
+  function isPosthocHeading(text) {
+    return /(HSD de Tukey|Games-Howell|Comparaciones m[uú]ltiples)/i.test(String(text || ''));
+  }
+
   async function svgToPng(svgEl, scale) {
     scale = scale || 2;
     const vb = (svgEl.getAttribute('viewBox') || '0 0 480 300').split(/[\s,]+/).map(Number);
@@ -193,7 +398,6 @@
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', String(w));
     clone.setAttribute('height', String(h));
-    // Asegurar fuente Unicode para renderizar tildes y símbolos en canvas
     if (!clone.getAttribute('font-family')) clone.setAttribute('font-family', 'DejaVu Sans, Arial, sans-serif');
     const svgStr = new XMLSerializer().serializeToString(clone);
     const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
@@ -277,12 +481,10 @@
               } catch (e) { /* omitir gráfico si fallara rasterización */ }
             }
           } else if (['DIV', 'SECTION'].includes(node.tagName)) {
-            // Contenedores internos (card-body, table-scroll, posthoc-tables, multiv-tables, cfa-result, mlp-result)
             if (node.children.length === 0) {
               const t = cleanText(node.textContent);
               if (t && !/^(Calculando|Entrenando)/i.test(t)) blocks.push({ type: 'p', text: t, muted: node.classList.contains('muted') });
             } else {
-              // Capturar texto directo si hay <br> (p. ej. cfa-result, mlp-result)
               if (!node.querySelector('table, h4, svg, .spss-pivot, p, div')) {
                 const t = cleanText(node.innerText || node.textContent);
                 if (t && !/^(Calculando|Entrenando)/i.test(t)) blocks.push({ type: 'p', text: t, muted: false });
@@ -306,33 +508,36 @@
     return { title, subtitle, generatedAt, hero, sections, isUniversal };
   }
 
-  /* ---------------- 1. EXPORTACIÓN PDF (pdfmake + DejaVu Unicode) ---------------- */
-  function estimateColWidths(table) {
-    const n = table.maxCols;
-    const weights = new Array(n).fill(1);
-    for (let c = 0; c < n; c++) {
-      let maxLen = 6;
-      for (const r of table.rows) {
-        maxLen = Math.max(maxLen, (r[c].text || '').length);
-      }
-      weights[c] = Math.min(c === 0 ? 34 : 24, Math.max(7, maxLen));
-    }
-    const sum = weights.reduce((a, b) => a + b, 0);
-    return weights.map(w => ((w / sum) * 100).toFixed(2) + '%');
-  }
-
+  /* ---------------- 1. EXPORTACIÓN PDF (pdfmake + DejaVu Unicode + Landscape selectivo) ---------------- */
   async function buildPdfDocDefinition(model) {
     const content = [];
-    // Portada / cabecera editorial sobria
+    let currentOrientation = 'portrait';
+
+    const switchOrientation = (target, node) => {
+      if (target !== currentOrientation) {
+        currentOrientation = target;
+        return Object.assign({}, node, { pageOrientation: target, pageBreak: 'before' });
+      }
+      return node;
+    };
+
+    const ensurePortrait = () => {
+      if (currentOrientation !== 'portrait') {
+        currentOrientation = 'portrait';
+        content.push({ text: '', pageOrientation: 'portrait', pageBreak: 'before', fontSize: 1, margin: [0, 0, 0, 0] });
+      }
+    };
+
+    // Portada / cabecera editorial #1A2332
     content.push({
       table: {
         widths: ['*'],
         body: [[{
           fillColor: PALETTE.ink,
-          margin: [16, 16, 16, 16],
+          margin: [18, 18, 18, 18],
           stack: [
-            { text: model.subtitle.toUpperCase(), font: 'DejaVuSans', fontSize: 7.5, bold: true, color: '#E3B983', characterSpacing: 0.8, margin: [0, 0, 0, 4] },
-            { text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: 'DejaVuSerif', fontSize: 19, bold: true, color: PALETTE.white, margin: [0, 0, 0, 4] },
+            { text: model.subtitle.toUpperCase(), font: 'DejaVuSans', fontSize: 7.5, bold: true, color: '#E3B983', characterSpacing: 0.8, margin: [0, 0, 0, 5] },
+            { text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: 'DejaVuSerif', fontSize: 19, bold: true, color: PALETTE.white, margin: [0, 0, 0, 5] },
             { text: `${model.title}  ·  Generado el ${model.generatedAt}`, font: 'DejaVuSans', fontSize: 8.5, color: '#DCE3EC' }
           ]
         }]]
@@ -347,7 +552,7 @@
           widths: model.hero.map(() => '*'),
           body: [model.hero.map(h => ({
             fillColor: PALETTE.paper,
-            margin: [8, 8, 8, 8],
+            margin: [8, 9, 8, 9],
             stack: [
               { text: h.value, font: 'DejaVuSerif', fontSize: 15, bold: true, color: PALETTE.ink, alignment: 'center' },
               { text: h.label.toUpperCase(), font: 'DejaVuSans', fontSize: 6.5, color: PALETTE.muted, alignment: 'center', margin: [0, 2, 0, 0] }
@@ -355,119 +560,159 @@
           }))]
         },
         layout: {
-          hLineWidth: () => 0.7,
+          hLineWidth: (i, node) => (i === node.table.body.length ? 1.5 : 0.7),
           vLineWidth: () => 0.7,
-          hLineColor: () => PALETTE.lineStrong,
+          hLineColor: (i, node) => (i === node.table.body.length ? PALETTE.copper : PALETTE.lineStrong),
           vLineColor: () => PALETTE.line
         },
         margin: [0, 0, 0, 14]
       });
     }
 
-    for (const sec of model.sections) {
-      const secHeadingNode = {
-        _role: 'sec-heading',
-        stack: [
-          {
-            text: sec.title,
-            font: 'DejaVuSerif',
-            fontSize: 12.5,
-            bold: true,
-            color: PALETTE.ink,
-            margin: [0, 12, 0, 4],
-            headlineLevel: 1
+    const makeSecHeading = (title, orient) => ({
+      _role: 'sec-heading',
+      stack: [
+        {
+          text: title,
+          font: 'DejaVuSerif',
+          fontSize: 12.5,
+          bold: true,
+          color: PALETTE.ink,
+          margin: [0, 10, 0, 4],
+          headlineLevel: 1
+        },
+        {
+          canvas: [{
+            type: 'line',
+            x1: 0,
+            y1: 0,
+            x2: orient === 'landscape' ? A4_LANDSCAPE_CONTENT_PT : A4_PORTRAIT_CONTENT_PT,
+            y2: 0,
+            lineWidth: 1.2,
+            lineColor: PALETTE.copper
+          }],
+          margin: [0, 0, 0, 6]
+        }
+      ],
+      unbreakable: true
+    });
+
+    const makePdfH4 = b => ({
+      _role: 'h4',
+      text: b.text,
+      font: 'DejaVuSans',
+      fontSize: 9.5,
+      bold: true,
+      color: PALETTE.inkSoft,
+      margin: [0, 7, 0, 3]
+    });
+
+    const makePdfPara = b => ({
+      text: b.text,
+      font: 'DejaVuSans',
+      fontSize: b.type === 'note' ? 7.5 : (b.muted ? 8 : 8.5),
+      italics: b.type === 'note',
+      color: (b.muted || b.type === 'note') ? PALETTE.muted : PALETTE.ink,
+      margin: [0, 1, 0, 4],
+      lineHeight: 1.28
+    });
+
+    const makePdfTable = (b, orient) => {
+      const t = b.table;
+      const isLandscape = orient === 'landscape';
+      const contentW = isLandscape ? A4_LANDSCAPE_CONTENT_PT : A4_PORTRAIT_CONTENT_PT;
+      const compact = t.maxCols >= 8;
+      const fs = isLandscape ? (t.maxCols >= 11 ? 6.6 : 7.0) : (compact ? 6.4 : (t.maxCols >= 6 ? 7.1 : 7.8));
+      const widths = computeReadableColWidths(t, contentW, 'pt');
+
+      const body = t.rows.map((row, ri) => row.map((cell, ci) => {
+        const isHdr = ri < t.headerCount || cell.isHeader;
+        return {
+          text: cell.text,
+          font: 'DejaVuSans',
+          fontSize: fs,
+          bold: isHdr || cell.isRowLabel,
+          color: isHdr ? PALETTE.white : PALETTE.ink,
+          fillColor: isHdr ? PALETTE.ink : (cell.isRowLabel ? PALETTE.rowAlt : (ri % 2 === 0 ? PALETTE.rowAlt : PALETTE.white)),
+          alignment: ci === 0 ? 'left' : (t.isNumericCol[ci] ? 'right' : 'center'),
+          noWrap: isHdr && longestWordLen(cell.text) <= 9 && widths[ci] >= 36,
+          margin: compact ? [2.8, 3, 2.8, 3] : [4, 3, 4, 3]
+        };
+      }));
+      const isSmallOrMedium = t.rows.length <= 20;
+      return {
+        isSmallOrMedium,
+        rowCount: t.rows.length,
+        node: {
+          table: {
+            headerRows: t.headerCount,
+            dontBreakRows: true,
+            keepWithHeaderRows: true,
+            widths,
+            body
           },
-          {
-            canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1.2, lineColor: PALETTE.copper }],
-            margin: [0, 0, 0, 6]
-          }
-        ],
-        unbreakable: true
+          layout: {
+            hLineWidth: (i, node) => (i === 0 || i === node.table.body.length || i === t.headerCount) ? 0.9 : 0.45,
+            vLineWidth: () => 0.35,
+            hLineColor: (i, node) => (i === 0 || i === node.table.body.length) ? PALETTE.ink : PALETTE.line,
+            vLineColor: () => PALETTE.line
+          },
+          margin: [0, 3, 0, 5]
+        }
       };
+    };
 
-      const makePdfH4 = b => ({
-        _role: 'h4',
-        text: b.text,
-        font: 'DejaVuSans',
-        fontSize: 9.5,
-        bold: true,
-        color: PALETTE.inkSoft,
-        margin: [0, 7, 0, 3]
-      });
-      const makePdfPara = b => ({
-        text: b.text,
-        font: 'DejaVuSans',
-        fontSize: b.type === 'note' ? 7.5 : (b.muted ? 8 : 8.5),
-        italics: b.type === 'note',
-        color: (b.muted || b.type === 'note') ? PALETTE.muted : PALETTE.ink,
-        margin: [0, 1, 0, 4],
-        lineHeight: 1.28
-      });
-      const makePdfTable = b => {
-        const t = b.table;
-        const compact = t.maxCols >= 8;
-        const fs = compact ? 6.4 : (t.maxCols >= 6 ? 7.2 : 7.8);
-        const body = t.rows.map((row, ri) => row.map((cell, ci) => {
-          const isHdr = ri < t.headerCount || cell.isHeader;
-          return {
-            text: cell.text,
-            font: 'DejaVuSans',
-            fontSize: fs,
-            bold: isHdr || cell.isRowLabel,
-            color: isHdr ? PALETTE.white : PALETTE.ink,
-            fillColor: isHdr ? PALETTE.ink : (cell.isRowLabel ? PALETTE.rowAlt : (ri % 2 === 0 ? PALETTE.rowAlt : PALETTE.white)),
-            alignment: ci === 0 ? 'left' : (t.isNumericCol[ci] ? 'right' : 'center'),
-            margin: compact ? [2.5, 2.5, 2.5, 2.5] : [4, 3, 4, 3]
-          };
-        }));
-        const isSmallOrMedium = t.rows.length <= 20;
-        return {
-          isSmallOrMedium,
-          rowCount: t.rows.length,
-          node: {
-            table: {
-              headerRows: t.headerCount,
-              dontBreakRows: true,
-              keepWithHeaderRows: true,
-              widths: estimateColWidths(t),
-              body
-            },
-            layout: {
-              hLineWidth: (i, node) => (i === 0 || i === node.table.body.length || i === t.headerCount) ? 0.9 : 0.45,
-              vLineWidth: () => 0.35,
-              hLineColor: (i, node) => (i === 0 || i === node.table.body.length) ? PALETTE.ink : PALETTE.line,
-              vLineColor: () => PALETTE.line
-            },
-            margin: [0, 3, 0, 5]
-          }
-        };
+    const makePdfImage = b => {
+      const maxW = 450;
+      const ratio = b.image.height / (b.image.width || 1);
+      const w = Math.min(maxW, b.image.width * 0.90);
+      const h = Math.min(250, w * ratio);
+      return {
+        image: b.image.dataUrl,
+        width: w,
+        height: h,
+        alignment: 'center',
+        margin: [0, 3, 0, 3]
       };
-      const makePdfImage = b => {
-        const maxW = 450;
-        const ratio = b.image.height / (b.image.width || 1);
-        const w = Math.min(maxW, b.image.width * 0.90);
-        const h = Math.min(250, w * ratio);
-        return {
-          image: b.image.dataUrl,
-          width: w,
-          height: h,
-          alignment: 'center',
-          margin: [0, 3, 0, 3]
-        };
-      };
+    };
 
-      const isCaptionLike = (blk) => Boolean(blk && (blk.type === 'note' || (blk.type === 'p' && blk.text.length < 240)));
-      const secItems = [];
+    const isCaptionLike = (blk) => Boolean(blk && (blk.type === 'note' || (blk.type === 'p' && blk.text.length < 240)));
+
+    for (const sec of model.sections) {
       const blks = sec.blocks;
+      const secItems = [];
+
       for (let bi = 0; bi < blks.length; bi++) {
         const blk = blks[bi];
         const next1 = blks[bi + 1];
         const next2 = blks[bi + 2];
         const next3 = blks[bi + 3];
 
+        // Agrupar intro post-hoc ("Variable dependiente: ...") + h4 (Tukey/Games-Howell) + tabla + nota opcional
+        if (blk.type === 'p' && isPosthocIntro(blk.text) && next1 && next1.type === 'h4' && isPosthocHeading(next1.text) && next2 && next2.type === 'table') {
+          const orient = isWideTableBlock(next2.table, next1.text, sec.title) ? 'landscape' : 'portrait';
+          const tblBuilt = makePdfTable(next2, orient);
+          if (tblBuilt.isSmallOrMedium) {
+            const stack = [makePdfPara(blk), makePdfH4(next1), tblBuilt.node];
+            let step = 2;
+            if (next3 && (next3.type === 'note' || (next3.type === 'p' && next3.muted && next3.text.length < 220))) {
+              stack.push(makePdfPara(next3));
+              step = 3;
+            }
+            secItems.push({ orient, node: { stack, unbreakable: true, _group: 'table-small' } });
+            bi += step;
+            continue;
+          }
+          secItems.push({ orient, node: { stack: [makePdfPara(blk), makePdfH4(next1)], unbreakable: true, _role: 'h4-before-large-table' } });
+          secItems.push({ orient, node: tblBuilt.node });
+          bi += 2;
+          continue;
+        }
+
         // Agrupar h4 + h4 + tabla pequeña/mediana + nota opcional
         if (blk.type === 'h4' && next1 && next1.type === 'h4' && next2 && next2.type === 'table') {
-          const tblBuilt = makePdfTable(next2);
+          const orient = isWideTableBlock(next2.table, next1.text, sec.title) ? 'landscape' : 'portrait';
+          const tblBuilt = makePdfTable(next2, orient);
           if (tblBuilt.isSmallOrMedium) {
             const stack = [makePdfH4(blk), makePdfH4(next1), tblBuilt.node];
             let step = 2;
@@ -475,15 +720,16 @@
               stack.push(makePdfPara(next3));
               step = 3;
             }
-            secItems.push({ stack, unbreakable: true, _group: 'table-small' });
+            secItems.push({ orient, node: { stack, unbreakable: true, _group: 'table-small' } });
             bi += step;
             continue;
           }
         }
 
-        // Agrupar h4 + tabla pequeña/mediana (<=20 filas) + nota opcional en bloque indivisible
+        // Agrupar h4 + tabla
         if (blk.type === 'h4' && next1 && next1.type === 'table') {
-          const tblBuilt = makePdfTable(next1);
+          const orient = isWideTableBlock(next1.table, blk.text, sec.title) ? 'landscape' : 'portrait';
+          const tblBuilt = makePdfTable(next1, orient);
           if (tblBuilt.isSmallOrMedium) {
             const stack = [makePdfH4(blk), tblBuilt.node];
             let step = 1;
@@ -491,18 +737,22 @@
               stack.push(makePdfPara(next2));
               step = 2;
             }
-            secItems.push({ stack, unbreakable: true, _group: 'table-small' });
+            secItems.push({ orient, node: { stack, unbreakable: true, _group: 'table-small' } });
             bi += step;
             continue;
           }
-          // Tabla larga (>20 filas): mover su título si queda poco espacio al final de la página
-          secItems.push(Object.assign(makePdfH4(blk), { _role: 'h4-before-large-table' }));
-          secItems.push(tblBuilt.node);
-          bi += 1;
+          secItems.push({ orient, node: Object.assign(makePdfH4(blk), { _role: 'h4-before-large-table' }) });
+          secItems.push({ orient, node: tblBuilt.node });
+          if (next2 && next2.type === 'note') {
+            secItems.push({ orient, node: makePdfPara(next2) });
+            bi += 2;
+          } else {
+            bi += 1;
+          }
           continue;
         }
 
-        // Agrupar h4 + gráfico + pie de gráfico en bloque indivisible
+        // Agrupar h4 + gráfico + pie
         if (blk.type === 'h4' && next1 && next1.type === 'image') {
           const stack = [makePdfH4(blk), makePdfImage(next1)];
           let step = 1;
@@ -510,26 +760,27 @@
             stack.push(makePdfPara(next2));
             step = 2;
           }
-          secItems.push({ stack, unbreakable: true, _group: 'chart', margin: [0, 0, 0, 4] });
+          secItems.push({ orient: 'portrait', node: { stack, unbreakable: true, _group: 'chart', margin: [0, 0, 0, 4] } });
           bi += step;
           continue;
         }
 
         if (blk.type === 'h4') {
-          secItems.push(makePdfH4(blk));
+          secItems.push({ orient: 'portrait', node: makePdfH4(blk) });
         } else if (blk.type === 'p' || blk.type === 'note') {
-          secItems.push(makePdfPara(blk));
+          secItems.push({ orient: 'portrait', node: makePdfPara(blk) });
         } else if (blk.type === 'table') {
-          const tblBuilt = makePdfTable(blk);
+          const orient = isWideTableBlock(blk.table, '', sec.title) ? 'landscape' : 'portrait';
+          const tblBuilt = makePdfTable(blk, orient);
           if (tblBuilt.isSmallOrMedium) {
             const stack = [tblBuilt.node];
             if (next1 && next1.type === 'note') {
               stack.push(makePdfPara(next1));
               bi += 1;
             }
-            secItems.push({ stack, unbreakable: true, _group: 'table-small' });
+            secItems.push({ orient, node: { stack, unbreakable: true, _group: 'table-small' } });
           } else {
-            secItems.push(tblBuilt.node);
+            secItems.push({ orient, node: tblBuilt.node });
           }
         } else if (blk.type === 'image') {
           const stack = [makePdfImage(blk)];
@@ -537,18 +788,44 @@
             stack.push(makePdfPara(next1));
             bi += 1;
           }
-          secItems.push({ stack, unbreakable: true, _group: 'chart', margin: [0, 0, 0, 4] });
+          secItems.push({ orient: 'portrait', node: { stack, unbreakable: true, _group: 'chart', margin: [0, 0, 0, 4] } });
         }
       }
 
-      // Evitar encabezados de sección huérfanos uniéndolos al primer bloque compacto (tabla corta o gráfico)
-      if (secItems.length > 0 && (secItems[0]._group === 'table-small' || secItems[0]._group === 'chart')) {
-        const first = secItems.shift();
-        content.push({ stack: [secHeadingNode, first], unbreakable: true });
+      // Volver a portrait si el encabezado de sección empieza en portrait
+      const firstOrient = secItems.length > 0 ? secItems[0].orient : 'portrait';
+      const secHeadingNode = makeSecHeading(sec.title, firstOrient);
+
+      if (firstOrient !== currentOrientation) {
+        currentOrientation = firstOrient;
+        if (secItems.length > 0 && (secItems[0].node._group === 'table-small' || secItems[0].node._group === 'chart')) {
+          const first = secItems.shift();
+          content.push({ stack: [secHeadingNode, first.node], unbreakable: true, pageOrientation: firstOrient, pageBreak: 'before' });
+        } else {
+          content.push(Object.assign({}, secHeadingNode, { pageOrientation: firstOrient, pageBreak: 'before' }));
+        }
       } else {
-        content.push(secHeadingNode);
+        if (secItems.length > 0 && (secItems[0].node._group === 'table-small' || secItems[0].node._group === 'chart')) {
+          const first = secItems.shift();
+          content.push({ stack: [secHeadingNode, first.node], unbreakable: true });
+        } else {
+          content.push(secHeadingNode);
+        }
       }
-      for (const item of secItems) content.push(item);
+
+      for (const item of secItems) {
+        if (item.orient !== currentOrientation) {
+          content.push(switchOrientation(item.orient, item.node));
+        } else {
+          content.push(item.node);
+        }
+      }
+    }
+    ensurePortrait();
+
+    // Eliminar posible marcador final vacío innecesario si queda suelto al final
+    if (content.length && content[content.length - 1].text === '' && content[content.length - 1].fontSize === 1) {
+      content.pop();
     }
 
     const pageBreakBeforeFn = (currentNode) => {
@@ -556,17 +833,15 @@
       const top = currentNode.startPosition ? currentNode.startPosition.top : 0;
       const pageHeight = currentNode.startPosition ? currentNode.startPosition.pageInnerHeight : 748;
       const remaining = pageHeight - top;
-      // Si un título h4 antes de una tabla larga no tiene espacio para cabecera + primeras filas, moverlo
-      if (currentNode._role === 'h4-before-large-table' && remaining < 140) return true;
-      // Si un encabezado de sección queda con menos de 130 pt libres, iniciar página nueva
+      if (currentNode._role === 'h4-before-large-table' && remaining < 150) return true;
       if (currentNode._role === 'sec-heading' && remaining < 130) return true;
-      // Si un h4 independiente queda con menos de 100 pt libres, moverlo
       if (currentNode._role === 'h4' && remaining < 100) return true;
       return false;
     };
 
     return {
       pageSize: 'A4',
+      pageOrientation: 'portrait',
       pageMargins: [40, 48, 40, 46],
       pageBreakBefore: pageBreakBeforeFn,
       defaultStyle: { font: 'DejaVuSans', fontSize: 8.5, color: PALETTE.ink },
@@ -609,8 +884,8 @@
           pdfMake.createPdf(docDef).getBlob(b => resolve(b));
         } catch (e) { reject(e); }
       });
-      if (!blob || blob.size < 100) throw new Error('Blob PDF inválido o vacío.');
-    triggerBlobDownload(blob, fname);
+      await validateBlobMagic(blob, 'pdf', 'PDF');
+      triggerBlobDownload(blob, fname);
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'PDF generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -621,7 +896,7 @@
     }
   }
 
-  /* ---------------- 2. EXPORTACIÓN WORD (.docx con cantSplit, tableHeader, keepNext) ---------------- */
+  /* ---------------- 2. EXPORTACIÓN WORD (.docx con portada #1A2332, KPI DXA, keepNext y secciones landscape) ---------------- */
   async function exportDocx() {
     if (!global.DB) { if (typeof mostrarAviso === 'function') mostrarAviso('warn', 'Sin datos', 'Procesa primero una base de datos.'); return; }
     const btn = document.getElementById('btn-export-docx');
@@ -633,7 +908,8 @@
       const {
         Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
         HeadingLevel, AlignmentType, ShadingType, WidthType, BorderStyle,
-        Header, Footer, PageNumber, ImageRun, TableLayoutType
+        Header, Footer, PageNumber, ImageRun, TableLayoutType,
+        PageOrientation, SectionType
       } = DX;
 
       const model = await collectReportModel(true);
@@ -643,75 +919,263 @@
       const borderDark = { style: BorderStyle.SINGLE, size: 8, color: hexNoHash(PALETTE.ink) };
       const borderCopper = { style: BorderStyle.SINGLE, size: 12, color: hexNoHash(PALETTE.copper) };
 
-      const children = [
-        new Paragraph({
-          alignment: AlignmentType.LEFT,
-          shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.ink) },
-      border: { top: { style: BorderStyle.SINGLE, size: 36, space: 8, color: hexNoHash(PALETTE.ink) }, bottom: { style: BorderStyle.SINGLE, size: 36, space: 8, color: hexNoHash(PALETTE.ink) }, left: { style: BorderStyle.SINGLE, size: 48, space: 10, color: hexNoHash(PALETTE.ink) }, right: { style: BorderStyle.SINGLE, size: 48, space: 10, color: hexNoHash(PALETTE.ink) } },
-      spacing: { before: 0, after: 140, line: 280 },
-          indent: { left: 160, right: 160 },
-          children: [
-            new TextRun({ text: model.subtitle.toUpperCase(), font: fontName, size: 15, bold: true, color: 'E3B983' }),
-            new TextRun({ text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: serifName, size: 32, bold: true, color: 'FFFFFF', break: 1 }),
-            new TextRun({ text: `${model.title} · Generado el ${model.generatedAt}`, font: fontName, size: 16, color: 'DCE3EC', break: 1 })
-          ]
-        })
-      ];
+      const makeDocxHeader = () => new Header({
+        children: [new Paragraph({
+          alignment: AlignmentType.RIGHT,
+          children: [new TextRun({ text: `${model.isUniversal ? 'Informe estadístico (universal)' : 'EYA-28 · UCLV'} · ${model.generatedAt}`, font: fontName, size: 14, color: hexNoHash(PALETTE.muted) })]
+        })]
+      });
 
+      const makeDocxFooter = () => new Footer({
+        children: [new Paragraph({
+          alignment: AlignmentType.RIGHT,
+          children: [
+            new TextRun({ text: 'Página ', font: fontName, size: 15, color: hexNoHash(PALETTE.muted) }),
+            new TextRun({ children: [PageNumber.CURRENT], font: fontName, size: 15, bold: true, color: hexNoHash(PALETTE.inkSoft) }),
+            new TextRun({ text: ' de ', font: fontName, size: 15, color: hexNoHash(PALETTE.muted) }),
+            new TextRun({ children: [PageNumber.TOTAL_PAGES], font: fontName, size: 15, bold: true, color: hexNoHash(PALETTE.inkSoft) })
+          ]
+        })]
+      });
+
+      const makeDocSection = (orientation, kids, isFirst) => ({
+        properties: Object.assign(
+          isFirst ? {} : { type: SectionType.NEXT_PAGE },
+          {
+            page: {
+              size: {
+                width: A4_PORTRAIT_TWIPS.width,
+                height: A4_PORTRAIT_TWIPS.height,
+                orientation: orientation === 'landscape' ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT
+              },
+              margin: A4_MARGIN_TWIPS
+            }
+          }
+        ),
+        headers: { default: makeDocxHeader() },
+        footers: { default: makeDocxFooter() },
+        children: kids
+      });
+
+      const docSections = [];
+      let curOrient = 'portrait';
+      let curKids = [];
+
+      const flushToOrientation = (target) => {
+        if (target !== curOrient) {
+          if (curKids.length > 0) {
+            docSections.push({ orientation: curOrient, children: curKids });
+          }
+          curOrient = target;
+          curKids = [];
+        }
+      };
+
+      // Portada #1A2332 en tabla DXA a ancho completo (compatible con Word y LibreOffice)
+      const borderInk = { style: BorderStyle.SINGLE, size: 6, color: hexNoHash(PALETTE.ink) };
+      curKids.push(new Table({
+        width: { size: A4_PORTRAIT_CONTENT_DXA, type: WidthType.DXA },
+        columnWidths: [A4_PORTRAIT_CONTENT_DXA],
+        layout: TableLayoutType.FIXED,
+        borders: {
+          top: borderInk, bottom: borderCopper, left: borderInk, right: borderInk,
+          insideHorizontal: borderInk, insideVertical: borderInk
+        },
+        rows: [new TableRow({
+          cantSplit: true,
+          children: [new TableCell({
+            width: { size: A4_PORTRAIT_CONTENT_DXA, type: WidthType.DXA },
+            shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.ink) },
+            margins: { top: 240, bottom: 240, left: 260, right: 260 },
+            children: [
+              new Paragraph({
+                spacing: { before: 0, after: 70 },
+                children: [new TextRun({ text: model.subtitle.toUpperCase(), font: fontName, size: 15, bold: true, color: 'E3B983' })]
+              }),
+              new Paragraph({
+                spacing: { before: 0, after: 80 },
+                children: [new TextRun({ text: model.isUniversal ? 'Informe estadístico y psicométrico' : 'Informe de resultados · EYA-28', font: serifName, size: 34, bold: true, color: 'FFFFFF' })]
+              }),
+              new Paragraph({
+                spacing: { before: 0, after: 0 },
+                children: [new TextRun({ text: `${model.title} · Generado el ${model.generatedAt}`, font: fontName, size: 16, color: 'DCE3EC' })]
+              })
+            ]
+          })]
+        })]
+      }));
+      curKids.push(new Paragraph({ spacing: { before: 0, after: 110 }, children: [] }));
+
+      // Tira KPI en DXA exactos (cuadrando suma = A4_PORTRAIT_CONTENT_DXA)
       if (model.hero.length) {
-        children.push(new Table({
-          width: { size: 9900, type: WidthType.DXA },
-      columnWidths: model.hero.map(() => Math.floor(9900 / model.hero.length)),
-      layout: TableLayoutType.FIXED,
+        const kCount = model.hero.length;
+        const baseW = Math.floor(A4_PORTRAIT_CONTENT_DXA / kCount);
+        const kWidths = model.hero.map((_, i) => i === kCount - 1 ? A4_PORTRAIT_CONTENT_DXA - baseW * (kCount - 1) : baseW);
+        curKids.push(new Table({
+          width: { size: A4_PORTRAIT_CONTENT_DXA, type: WidthType.DXA },
+          columnWidths: kWidths,
+          layout: TableLayoutType.FIXED,
           borders: {
             top: borderThin, bottom: borderCopper, left: borderThin, right: borderThin,
             insideHorizontal: borderThin, insideVertical: borderThin
           },
           rows: [new TableRow({
             cantSplit: true,
-            children: model.hero.map(h => new TableCell({
-              width: { size: Math.floor(9900 / model.hero.length), type: WidthType.DXA },
-          shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.paper) },
-              margins: { top: 110, bottom: 110, left: 100, right: 100 },
+            children: model.hero.map((h, i) => new TableCell({
+              width: { size: kWidths[i], type: WidthType.DXA },
+              shading: { type: ShadingType.CLEAR, fill: hexNoHash(PALETTE.paper) },
+              margins: { top: 120, bottom: 120, left: 100, right: 100 },
               children: [
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
-                  spacing: { after: 30 },
+                  spacing: { before: 0, after: 35 },
                   children: [new TextRun({ text: h.value, font: serifName, size: 28, bold: true, color: hexNoHash(PALETTE.ink) })]
                 }),
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
+                  spacing: { before: 0, after: 0 },
                   children: [new TextRun({ text: h.label.toUpperCase(), font: fontName, size: 14, color: hexNoHash(PALETTE.muted) })]
                 })
               ]
             }))
           })]
         }));
+        curKids.push(new Paragraph({ spacing: { before: 0, after: 100 }, children: [] }));
       }
 
+      const buildDocxTable = (t, nextBlk, orientation) => {
+        const totalTwips = orientation === 'landscape' ? A4_LANDSCAPE_CONTENT_DXA : A4_PORTRAIT_CONTENT_DXA;
+        const colWidths = computeReadableColWidths(t, totalTwips, 'dxa');
+        const compact = t.maxCols >= 8;
+        const szHalf = orientation === 'landscape'
+          ? (t.maxCols >= 11 ? 13 : 14)
+          : (compact ? 14 : (t.maxCols >= 6 ? 15 : 16));
+        const isSmallOrMediumTable = t.rows.length <= 20;
+
+        const tRows = t.rows.map((row, ri) => {
+          const isHdr = ri < t.headerCount;
+          const rowOpts = {
+            cantSplit: true,
+            children: row.map((cell, ci) => new TableCell({
+              width: { size: colWidths[ci], type: WidthType.DXA },
+              shading: {
+                type: ShadingType.CLEAR,
+                fill: isHdr ? hexNoHash(PALETTE.ink) : (cell.isRowLabel || ri % 2 === 0 ? hexNoHash(PALETTE.rowAlt) : 'FFFFFF')
+              },
+              margins: { top: 65, bottom: 65, left: compact ? 60 : 85, right: compact ? 60 : 85 },
+              children: [new Paragraph({
+                alignment: ci === 0 ? AlignmentType.LEFT : (t.isNumericCol[ci] ? AlignmentType.RIGHT : AlignmentType.CENTER),
+                spacing: { before: 0, after: 0 },
+                keepNext: (isSmallOrMediumTable && (ri < t.rows.length - 1 || Boolean(nextBlk && nextBlk.type === 'note'))) ||
+                  (!isSmallOrMediumTable && (ri < Math.min(t.rows.length - 1, t.headerCount + 1) || (t.rows.length > 5 && ri >= t.rows.length - 3 && ri < t.rows.length - 1))),
+                children: [new TextRun({
+                  text: cell.text,
+                  font: fontName,
+                  size: szHalf,
+                  bold: isHdr || cell.isRowLabel,
+                  color: isHdr ? 'FFFFFF' : hexNoHash(PALETTE.ink)
+                })]
+              })]
+            }))
+          };
+          if (isHdr) rowOpts.tableHeader = true;
+          return new TableRow(rowOpts);
+        });
+
+        return {
+          isSmallOrMediumTable,
+          node: new Table({
+            width: { size: totalTwips, type: WidthType.DXA },
+            columnWidths: colWidths,
+            layout: TableLayoutType.FIXED,
+            borders: {
+              top: borderDark, bottom: borderDark, left: borderThin, right: borderThin,
+              insideHorizontal: borderThin, insideVertical: borderThin
+            },
+            rows: tRows
+          })
+        };
+      };
+
       for (const sec of model.sections) {
-        children.push(new Paragraph({
+        const blks = sec.blocks;
+        // Volver a portrait al abrir una sección nueva si venimos de landscape y su primer bloque no es tabla ancha
+        const secHeadingPara = new Paragraph({
           heading: HeadingLevel.HEADING_1,
           keepNext: true,
-          spacing: { before: 260, after: 90 },
+          spacing: { before: 240, after: 90 },
           border: { bottom: borderCopper },
           children: [new TextRun({ text: sec.title, font: serifName, size: 25, bold: true, color: hexNoHash(PALETTE.ink) })]
-        }));
+        });
 
-        for (let bi = 0; bi < sec.blocks.length; bi++) {
-          const blk = sec.blocks[bi];
-          const nextBlk = sec.blocks[bi + 1];
+        if (curOrient !== 'portrait') {
+          flushToOrientation('portrait');
+        }
+        curKids.push(secHeadingPara);
+
+        for (let bi = 0; bi < blks.length; bi++) {
+          const blk = blks[bi];
+          const prevBlk = bi > 0 ? blks[bi - 1] : null;
+          const nextBlk = blks[bi + 1];
+          const next2 = blks[bi + 2];
+
+          if (blk.type === 'h4' && nextBlk && nextBlk.type === 'table' && isWideTableBlock(nextBlk.table, blk.text, sec.title)) {
+            flushToOrientation('landscape');
+            curKids.push(new Paragraph({
+              heading: HeadingLevel.HEADING_2,
+              keepNext: true,
+              spacing: { before: 120, after: 60 },
+              children: [new TextRun({ text: blk.text, font: fontName, size: 19, bold: true, color: hexNoHash(PALETTE.inkSoft) })]
+            }));
+            const built = buildDocxTable(nextBlk.table, next2, 'landscape');
+            curKids.push(built.node);
+            if (next2 && next2.type === 'note') {
+              curKids.push(new Paragraph({
+                spacing: { before: 35, after: 70, line: 250 },
+                children: [new TextRun({ text: next2.text, font: fontName, size: 15, italics: true, color: hexNoHash(PALETTE.muted) })]
+              }));
+              bi += 2;
+            } else {
+              curKids.push(new Paragraph({ spacing: { before: 0, after: 70 }, children: [] }));
+              bi += 1;
+            }
+            flushToOrientation('portrait');
+            continue;
+          }
+
+          if (blk.type === 'table' && isWideTableBlock(blk.table, prevBlk && prevBlk.text, sec.title)) {
+            flushToOrientation('landscape');
+            const built = buildDocxTable(blk.table, nextBlk, 'landscape');
+            curKids.push(built.node);
+            if (nextBlk && nextBlk.type === 'note') {
+              curKids.push(new Paragraph({
+                spacing: { before: 35, after: 70, line: 250 },
+                children: [new TextRun({ text: nextBlk.text, font: fontName, size: 15, italics: true, color: hexNoHash(PALETTE.muted) })]
+              }));
+              bi += 1;
+            } else {
+              curKids.push(new Paragraph({ spacing: { before: 0, after: 70 }, children: [] }));
+            }
+            flushToOrientation('portrait');
+            continue;
+          }
+
           if (blk.type === 'h4') {
-            children.push(new Paragraph({
+            curKids.push(new Paragraph({
               heading: HeadingLevel.HEADING_2,
               keepNext: true,
               spacing: { before: 150, after: 55 },
               children: [new TextRun({ text: blk.text, font: fontName, size: 19, bold: true, color: hexNoHash(PALETTE.inkSoft) })]
             }));
           } else if (blk.type === 'p' || blk.type === 'note') {
-            children.push(new Paragraph({
-          keepNext: Boolean(nextBlk && (nextBlk.type === 'h4' || nextBlk.type === 'table')),
-              spacing: { before: 30, after: 65, line: 260 },
+            const mustKeepNext = Boolean(
+              (nextBlk && (nextBlk.type === 'h4' || nextBlk.type === 'table')) ||
+              isPosthocIntro(blk.text) ||
+              (nextBlk && nextBlk.type === 'h4' && isPosthocHeading(nextBlk.text))
+            );
+            curKids.push(new Paragraph({
+              keepNext: mustKeepNext,
+              spacing: { before: isPosthocIntro(blk.text) ? 110 : 30, after: mustKeepNext ? 40 : 65, line: 260 },
               children: [new TextRun({
                 text: blk.text,
                 font: fontName,
@@ -721,72 +1185,18 @@
               })]
             }));
           } else if (blk.type === 'table') {
-            const t = blk.table;
-            const totalTwips = 9900; // ancho útil A4 con márgenes estrechos/equilibrados
-            const rawWeights = [];
-            for (let c = 0; c < t.maxCols; c++) {
-              let ml = 6;
-              t.rows.forEach(r => { ml = Math.max(ml, (r[c].text || '').length); });
-              rawWeights.push(Math.min(c === 0 ? 34 : 24, Math.max(7, ml)));
+            const built = buildDocxTable(blk.table, nextBlk, 'portrait');
+            curKids.push(built.node);
+            if (!(built.isSmallOrMediumTable && nextBlk && nextBlk.type === 'note')) {
+              curKids.push(new Paragraph({ spacing: { before: 0, after: 70 }, children: [] }));
             }
-            const wSum = rawWeights.reduce((a, b) => a + b, 0);
-            let colWidths = rawWeights.map(w => Math.max(540, Math.round((w / wSum) * totalTwips)));
-            if (t.maxCols >= 5 && rawWeights.length === 5) {
-              // Si es el diccionario (Variable, Etiqueta, Rol, ...)
-              if (colWidths[2] < 1400) colWidths[2] = 1400;
-            }
-            const compact = t.maxCols >= 8;
-            const szHalf = compact ? 14 : (t.maxCols >= 6 ? 15 : 16);
-
-            const isSmallOrMediumTable = t.rows.length <= 20;
-            const tRows = t.rows.map((row, ri) => {
-              const isHdr = ri < t.headerCount;
-              const rowOpts = {
-                cantSplit: true,
-                children: row.map((cell, ci) => new TableCell({
-                  width: { size: colWidths[ci], type: WidthType.DXA },
-                  shading: {
-                    type: ShadingType.CLEAR,
-                    fill: isHdr ? hexNoHash(PALETTE.ink) : (cell.isRowLabel || ri % 2 === 0 ? hexNoHash(PALETTE.rowAlt) : 'FFFFFF')
-                  },
-                  margins: { top: 65, bottom: 65, left: compact ? 55 : 85, right: compact ? 55 : 85 },
-                  children: [new Paragraph({
-                    alignment: ci === 0 ? AlignmentType.LEFT : (t.isNumericCol[ci] ? AlignmentType.RIGHT : AlignmentType.CENTER),
-                    spacing: { before: 0, after: 0 },
-                    keepNext: (isSmallOrMediumTable && (ri < t.rows.length - 1 || Boolean(nextBlk && nextBlk.type === 'note'))) || (!isSmallOrMediumTable && (ri < Math.min(t.rows.length - 1, t.headerCount + 1) || (t.rows.length > 5 && ri >= t.rows.length - 3 && ri < t.rows.length - 1))),
-                    children: [new TextRun({
-                      text: cell.text,
-                      font: fontName,
-                      size: szHalf,
-                      bold: isHdr || cell.isRowLabel,
-                      color: isHdr ? 'FFFFFF' : hexNoHash(PALETTE.ink)
-                    })]
-                  })]
-                }))
-              };
-              if (isHdr) rowOpts.tableHeader = true;
-              return new TableRow(rowOpts);
-            });
-
-            children.push(new Table({
-              width: { size: 100, type: WidthType.PERCENTAGE },
-              columnWidths: colWidths,
-              layout: TableLayoutType.FIXED,
-              borders: {
-                top: borderDark, bottom: borderDark, left: borderThin, right: borderThin,
-                insideHorizontal: borderThin, insideVertical: borderThin
-              },
-              rows: tRows
-            }));
-            if (!(isSmallOrMediumTable && nextBlk && nextBlk.type === 'note')) { children.push(new Paragraph({ spacing: { before: 0, after: 70 }, children: [] })); }
           } else if (blk.type === 'image') {
             const maxW = 520;
             const ratio = blk.image.height / (blk.image.width || 1);
             const w = Math.min(maxW, Math.round(blk.image.width * 0.95));
             const h = Math.round(w * ratio);
-            // nextBlk ya definido por índice bi
             const hasCaption = Boolean(nextBlk && (nextBlk.type === 'note' || (nextBlk.type === 'p' && nextBlk.text.length < 240)));
-            children.push(new Paragraph({
+            curKids.push(new Paragraph({
               alignment: AlignmentType.CENTER,
               keepNext: hasCaption,
               spacing: { before: 80, after: hasCaption ? 30 : 100 },
@@ -800,6 +1210,10 @@
         }
       }
 
+      if (curKids.length > 0) {
+        docSections.push({ orientation: curOrient, children: curKids });
+      }
+
       const doc = new Document({
         creator: 'EYA-28 · Panel del investigador',
         title: model.title,
@@ -811,42 +1225,13 @@
             }
           }
         },
-        sections: [{
-          properties: {
-            page: {
-              size: { width: 11906, height: 16838 }, // A4
-              margin: { top: 960, right: 900, bottom: 960, left: 900, header: 450, footer: 450 }
-            }
-          },
-          headers: {
-            default: new Header({
-              children: [new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                children: [new TextRun({ text: `${model.isUniversal ? 'Informe estadístico (universal)' : 'EYA-28 · UCLV'} · ${model.generatedAt}`, font: fontName, size: 14, color: hexNoHash(PALETTE.muted) })]
-              })]
-            })
-          },
-          footers: {
-            default: new Footer({
-              children: [new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                children: [
-                  new TextRun({ text: 'Página ', font: fontName, size: 15, color: hexNoHash(PALETTE.muted) }),
-                  new TextRun({ children: [PageNumber.CURRENT], font: fontName, size: 15, bold: true, color: hexNoHash(PALETTE.inkSoft) }),
-                  new TextRun({ text: ' de ', font: fontName, size: 15, color: hexNoHash(PALETTE.muted) }),
-                  new TextRun({ children: [PageNumber.TOTAL_PAGES], font: fontName, size: 15, bold: true, color: hexNoHash(PALETTE.inkSoft) })
-                ]
-              })]
-            })
-          },
-          children
-        }]
+        sections: docSections.map((s, idx) => makeDocSection(s.orientation, s.children, idx === 0))
       });
 
       const blob = await Packer.toBlob(doc);
       const fname = safeFilename(model.isUniversal ? (global.DB.sourceName || 'informe_universal') : 'informe_eya28', 'docx');
+      await validateBlobMagic(blob, 'zip', 'Word (.docx)');
       triggerBlobDownload(blob, fname);
-      if (!blob || blob.size < 100) throw new Error('Blob Word inválido o vacío.');
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'Word generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -1100,8 +1485,8 @@
       const buffer = await wb.xlsx.writeBuffer();
       const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       const fname = safeFilename(model.isUniversal ? (global.DB.sourceName || 'informe_universal') : 'informe_eya28', 'xlsx');
+      await validateBlobMagic(blob, 'zip', 'Excel (.xlsx)');
       triggerBlobDownload(blob, fname);
-      if (!blob || blob.size < 100) throw new Error('Blob Excel inválido o vacío.');
       if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'Excel generado', `Descarga iniciada: ${fname}`);
       return { filename: fname, size: blob.size };
     } catch (e) {
@@ -1117,8 +1502,11 @@
     const csv = (global.DB.isUniversal && global.EYAAdapter)
       ? global.EYAAdapter.obtenerCSVLimpioUniversal(global.DB)
       : (typeof obtenerCSVLimpio === 'function' ? obtenerCSVLimpio() : '');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    if (!(blob.size > 0)) { if (typeof mostrarAviso === 'function') mostrarAviso('error', 'CSV vacío', 'No hay datos para exportar.'); return; }
     const fname = safeFilename(global.DB.isUniversal ? (global.DB.sourceName || 'base_limpia') : 'eya28_limpio', 'csv');
-    triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), fname);
+    triggerBlobDownload(blob, fname);
+    if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'CSV generado', `Descarga iniciada: ${fname}`);
   }
 
   function exportSpsSyntax() {
@@ -1126,8 +1514,11 @@
     const sps = (global.DB.isUniversal && global.EYAAdapter)
       ? global.EYAAdapter.generarSPSUniversal(global.DB)
       : (typeof generarSPS === 'function' ? generarSPS() : '');
+    const blob = new Blob(['\uFEFF' + sps], { type: 'text/plain;charset=utf-8' });
+    if (!(blob.size > 0)) { if (typeof mostrarAviso === 'function') mostrarAviso('error', 'Sintaxis vacía', 'No hay sintaxis para exportar.'); return; }
     const fname = safeFilename(global.DB.isUniversal ? (global.DB.sourceName || 'sintaxis_universal') : 'eya28_sintaxis', 'sps');
-    triggerBlobDownload(new Blob(['\uFEFF' + sps], { type: 'text/plain;charset=utf-8' }), fname);
+    triggerBlobDownload(blob, fname);
+    if (typeof mostrarAviso === 'function') mostrarAviso('ok', 'Sintaxis SPSS generada', `Descarga iniciada: ${fname}`);
   }
 
   global.EYAExports = {
@@ -1140,6 +1531,9 @@
     exportCleanCsv,
     exportSpsSyntax,
     collectReportModel,
-    buildPdfDocDefinition
+    buildPdfDocDefinition,
+    validateBlobMagic,
+    computeReadableColWidths,
+    isWideTableBlock
   };
 })(window);
